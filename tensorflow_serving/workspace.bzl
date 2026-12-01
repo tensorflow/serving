@@ -138,41 +138,28 @@ def tf_serving_workspace():
         ],
     )
 
-    # ==== TensorFlow Decision Forests ===
-    http_archive(
-        name = "org_tensorflow_decision_forests",
-        sha256 = "86686bcb03bcf280cf739159fe4c285c667500a332292701259e636f5e1ec110",
-        strip_prefix = "decision-forests-1.3.0",
-        urls = [
-            "https://storage.googleapis.com/mirror.tensorflow.org/github.com/tensorflow/decision-forests/archive/refs/tags/1.3.0.zip",
-            "https://github.com/tensorflow/decision-forests/archive/refs/tags/1.3.0.zip",
-        ],
-        patches = ["@//third_party/tf_decision_forests:tf_decision_forests.patch"],
-        patch_args = ["-p1"],
-        patch_cmds = [
-            "find . -name \"*.bzl\" -exec sed -i 's|load(\"@com_google_pro[t]obuf//:protobuf.bzl\", \"py_proto_library\")|load(\"@com_google_pr\\otobuf//bazel:py_proto_library.bzl\", \"py_proto_library\")|g' {} +",
-            "find . -name \"*.bzl\" -exec sed -i 's|^\\s*srcs = srcs,|           deps = [\":\" + name],|g' {} +",
-            "find . -name \"*.bzl\" -exec sed -i 's|           deps = old_deps,|           # deps = old_deps,|g' {} +",
-            "find . -name \"*.cc\" -exec sed -i '1i #include <algorithm>' {} +",
-            "find . -name \"*.cc\" -exec sed -i 's/google::protobuf::Arena::CreateMessage/google::protobuf::Arena::Create/g' {} +",
-        ],
-    )
-
+    # ==== Yggdrasil Decision Forests (hosts TF-DF / ydf-tf inference ops) ===
+    # NOTE: Update alongside TF Serving minor releases to the latest stable YDF
+    # release compatible with @org_tensorflow (see ydf/port/tensorflow/MODULE.bazel).
     http_archive(
         name = "ydf",
-        sha256 = "5abb2e440c0b8b13095bd208cfab3a5e569706af9a52b6a702d86ec0e25a7991",
-        strip_prefix = "yggdrasil-decision-forests-1.4.0",
+        sha256 = "f04d2c72d482623d675166757d4841e5436f720b77b34f6fbf26dd965ae8ab3d",
+        strip_prefix = "yggdrasil-decision-forests-1.13.0",
         urls = [
-            "https://storage.googleapis.com/mirror.tensorflow.org/github.com/google/yggdrasil-decision-forests/archive/refs/tags/1.4.0.zip",
-            "https://github.com/google/yggdrasil-decision-forests/archive/refs/tags/1.4.0.zip",
+            "https://github.com/google/yggdrasil-decision-forests/archive/refs/tags/v1.13.0.tar.gz",
         ],
+        # Upstream YDF's .bazelignore excludes port/tensorflow because ydf-tf is
+        # a standalone Bzlmod module; un-ignore it for TF Serving's WORKSPACE build.
         patch_cmds = [
-            "find . -name \"*.bzl\" -exec sed -i 's|load(\"@com_google_pro[t]obuf//:protobuf.bzl\", \"py_proto_library\")|load(\"@com_google_pr\\otobuf//bazel:py_proto_library.bzl\", \"py_proto_library\")|g' {} +",
-            "find . -name \"*.bzl\" -exec sed -i 's|           srcs = srcs,|           deps = [\":\" + name],|g' {} +",
-            "find . -name \"*.bzl\" -exec sed -i 's|           deps = old_deps,|           # deps = old_deps,|g' {} +",
-            "find . -name \"*.cc\" -exec sed -i '1i #include <algorithm>' {} +",
-            "find . -name \"*.cc\" -exec sed -i 's/google::protobuf::Arena::CreateMessage/google::protobuf::Arena::Create/g' {} +",
+            "sed -i '/port\\/tensorflow/d' .bazelignore",
         ],
+        repo_mapping = {
+            "@boost.math": "@org_boost",
+            "@com_google_highway": "@highway",
+            "@farmhash": "@farmhash_archive",
+            "@tensorflow": "@org_tensorflow",
+            "@ydf_cc": "@ydf",
+        },
     )
 
     # The Boost repo is organized into git sub-modules (see the list at

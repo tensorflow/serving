@@ -464,7 +464,7 @@ SUPPORTED_TENSORFLOW_OPS = if_v2([]) + if_not_v2([
     "@org_tensorflow_text//tensorflow_text:ops_lib",
     # Support for TensorFlow Decision Forests inference ops.
     # [September 2022] This dependency adds 3 MB to the model server (352 MB -> 355 MB i.e. +0.8%).
-    "@org_tensorflow_decision_forests//tensorflow_decision_forests/tensorflow/ops/inference:kernel_and_op",
+    "@ydf//yggdrasil_decision_forests/port/tensorflow/ydf_tf:kernel_and_op",
 ]
 
 cc_library(
