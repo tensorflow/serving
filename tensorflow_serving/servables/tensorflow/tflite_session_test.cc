@@ -684,7 +684,7 @@ absl::Status BuildSessionInBatch(std::unique_ptr<TfLiteSession>* sess,
         reinterpret_cast<const char*>(builder.GetBufferPointer()),
         builder.GetSize());
   }
-  auto model_signature_def_map = GetTestSignatureDefMap();
+  [[maybe_unused]] auto model_signature_def_map = GetTestSignatureDefMap();
   ::google::protobuf::Map<std::string, SignatureDef> signatures;
   tensorflow::SessionOptions options;
   const int num_tflite_interpreters = 4;
@@ -787,7 +787,7 @@ TEST(TfLiteSession, TestSetScheduler) {
                                 &model_bytes));
   auto model = tflite::FlatBufferModel::BuildFromModel(
       flatbuffers::GetRoot<tflite::Model>(model_bytes.data()));
-  auto model_signature_def_map = GetTestSignatureDefMap();
+  [[maybe_unused]] auto model_signature_def_map = GetTestSignatureDefMap();
   ::google::protobuf::Map<std::string, SignatureDef> signatures;
   std::unique_ptr<TfLiteSession> sess;
   tensorflow::SessionOptions options;
