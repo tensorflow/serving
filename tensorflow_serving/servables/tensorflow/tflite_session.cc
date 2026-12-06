@@ -232,6 +232,17 @@ absl::Status SetInputAndInvokeMiniBatch(
           return absl::InternalError("Failed to allocate tensors");
         }
       }
+      // The TFLite tensor buffer is sized from the model's own element type,
+      // while tensor_bytes comes from the request tensor's dtype. A request may
+      // carry any dtype, so a larger-typed input of the same shape (e.g.
+      // DT_DOUBLE into a float32 input) leaves the buffer smaller than the copy
+      // and the memcpy below would write out of bounds.
+      if (tensor_bytes.size() != tflite_input_tensor->bytes) {
+        return absl::InvalidArgumentError(absl::StrCat(
+            "Input tensor ", tflite_input_tensor->name, " expects ",
+            tflite_input_tensor->bytes, " bytes but got ", tensor_bytes.size(),
+            " bytes; check the request tensor dtype and shape."));
+      }
       std::memcpy(tflite_input_tensor->data.raw, tensor_bytes.data(),
                   tensor_bytes.size());
     } else {
