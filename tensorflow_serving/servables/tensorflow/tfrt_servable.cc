@@ -62,6 +62,7 @@ limitations under the License.
 #include "tensorflow_serving/servables/tensorflow/tfrt_regressor.h"
 #include "tensorflow_serving/servables/tensorflow/tfrt_saved_model_source_adapter.pb.h"
 #include "tensorflow_serving/servables/tensorflow/thread_pool_factory.h"
+#include "tensorflow_serving/util/oss_or_google.h"
 
 namespace tensorflow {
 namespace serving {
@@ -168,6 +169,16 @@ TfrtSavedModelServable::GetTFRTSavedModelRunOptions(
     options.disable_compilation = true;
   }
   options.priority = run_options.priority;
+#ifdef TENSORFLOW_SERVING_GOOGLE
+  // Not in the open source build: its TensorFlow version does not have these
+  // options yet, and its RunOptions has no admission order.
+  if (config_.enable_latency_priority()) {
+    options.latency_priority = run_options.latency_priority;
+    if (run_options.admission_order != 0) {
+      options.admission_order = run_options.admission_order;
+    }
+  }
+#endif
   options.rpc_deadline_for_batching_task_cancellation =
       run_options.rpc_deadline_for_batching_task_cancellation;
   options.is_rpc_cancelled_callback = run_options.is_rpc_cancelled_callback;
