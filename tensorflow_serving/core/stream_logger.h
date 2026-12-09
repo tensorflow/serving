@@ -25,6 +25,7 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "tensorflow/core/lib/core/errors.h"
 #include "tensorflow_serving/apis/logging.pb.h"
+#include "tensorflow_serving/config/logging_config.pb.h"
 
 namespace tensorflow {
 namespace serving {
@@ -54,6 +55,12 @@ class StreamLogger {
   // Registers a log callback to be invoked when calling LogMessage();
   void AddLogCallback(const LogMetadata& log_metadata,
                       LogMessageFn log_message_fn);
+  // Same as above, and also records the LoggingConfig of the logger that
+  // registers the callback, which is passed to
+  // CreateLogMessageForLoggingConfig() for it.
+  void AddLogCallback(const LogMetadata& log_metadata,
+                      const LoggingConfig& logging_config,
+                      LogMessageFn log_message_fn);
 
   // Logs the message with all requests and responses accumulated so far, and
   // invokes all log callbacks sequentially. Upon return, any subsequent calls
@@ -67,8 +74,18 @@ class StreamLogger {
       const LogMetadata& log_metadata,
       std::unique_ptr<google::protobuf::Message>* log) = 0;
 
+  // Creates the log message for a callback registered with `logging_config`.
+  // Implementations can override this to customize the message per logging
+  // config. Defaults to CreateLogMessage().
+  virtual absl::Status CreateLogMessageForLoggingConfig(
+      const LogMetadata& log_metadata, const LoggingConfig& logging_config,
+      std::unique_ptr<google::protobuf::Message>* log) {
+    return CreateLogMessage(log_metadata, log);
+  }
+
   struct StreamLogCallback {
     LogMetadata log_metadata;
+    LoggingConfig logging_config;
     LogMessageFn log_message_fn;
   };
 
@@ -82,7 +99,8 @@ absl::Status StreamLogger<Request, Response>::LogMessage() {
   absl::Status status;
   for (const auto& callback : callbacks_) {
     std::unique_ptr<google::protobuf::Message> log;
-    absl::Status create_status = CreateLogMessage(callback.log_metadata, &log);
+    absl::Status create_status = CreateLogMessageForLoggingConfig(
+        callback.log_metadata, callback.logging_config, &log);
     if (create_status.ok()) {
       status.Update(callback.log_message_fn(*log));
     } else {
@@ -99,8 +117,16 @@ absl::Status StreamLogger<Request, Response>::LogMessage() {
 template <typename Request, typename Response>
 void StreamLogger<Request, Response>::AddLogCallback(
     const LogMetadata& log_metadata, LogMessageFn log_message_fn) {
+  AddLogCallback(log_metadata, LoggingConfig(), std::move(log_message_fn));
+}
+
+template <typename Request, typename Response>
+void StreamLogger<Request, Response>::AddLogCallback(
+    const LogMetadata& log_metadata, const LoggingConfig& logging_config,
+    LogMessageFn log_message_fn) {
   StreamLogCallback callback;
   callback.log_metadata = log_metadata;
+  callback.logging_config = logging_config;
   callback.log_message_fn = std::move(log_message_fn);
   callbacks_.push_back(std::move(callback));
 }
