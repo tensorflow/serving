@@ -623,6 +623,28 @@ TEST_F(ServableStateMonitorTest,
   }
 }
 
+TEST_F(ServableStateMonitorTest, HasServable) {
+  CreateMonitor();
+  EXPECT_FALSE(monitor_->HasServable(""));
+  EXPECT_FALSE(monitor_->HasServable("foo"));
+
+  bus_->Publish({ServableId{"foo", 1}, ServableState::ManagerState::kStart,
+                 absl::OkStatus()});
+  EXPECT_TRUE(monitor_->HasServable("foo"));
+  EXPECT_FALSE(monitor_->HasServable("bar"));
+
+  bus_->Publish({ServableId{"foo", 1}, ServableState::ManagerState::kAvailable,
+                 absl::OkStatus()});
+  EXPECT_TRUE(monitor_->HasServable("foo"));
+
+  bus_->Publish({ServableId{"bar", 1}, ServableState::ManagerState::kEnd,
+                 absl::InternalError("load error")});
+  EXPECT_TRUE(monitor_->HasServable("bar"));
+  monitor_->ForgetUnloadedServableStates();
+  EXPECT_TRUE(monitor_->HasServable("bar"));
+  EXPECT_FALSE(monitor_->HasServable("unknown"));
+}
+
 }  // namespace
 }  // namespace serving
 }  // namespace tensorflow

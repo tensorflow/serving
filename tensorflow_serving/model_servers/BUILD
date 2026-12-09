@@ -255,12 +255,26 @@ cc_library(
 )
 
 cc_library(
+    name = "metric_util",
+    hdrs = ["metric_util.h"],
+    deps = [
+        ":server_core",
+        "//tensorflow_serving/core:servable_state_monitor",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+cc_library(
     name = "prediction_service_impl",
     srcs = ["prediction_service_impl.cc"],
     hdrs = ["prediction_service_impl.h"],
     deps = [
         ":grpc_status_util",
+        ":metric_util",
         ":prediction_service_util",
+        ":server_core",
         "//tensorflow_serving/apis:prediction_service_cc_proto",
         "//tensorflow_serving/servables/tensorflow:classification_service",
         "//tensorflow_serving/servables/tensorflow:get_model_metadata_impl",
@@ -270,7 +284,40 @@ cc_library(
         "//tensorflow_serving/servables/tensorflow:thread_pool_factory",
         "//tensorflow_serving/servables/tensorflow:util",
         "@com_github_grpc_grpc//:grpc++",
+        "@com_google_absl//absl/status",
         "@org_tensorflow//tensorflow/core:lib",
+    ],
+)
+
+cc_test(
+    name = "prediction_service_impl_test",
+    size = "medium",
+    srcs = ["prediction_service_impl_test.cc"],
+    data = [
+        "@org_tensorflow//tensorflow/cc/saved_model:saved_model_half_plus_two",
+    ],
+    deps = [
+        ":metric_util",
+        ":model_platform_types",
+        ":platform_config_util",
+        ":prediction_service_impl",
+        ":prediction_service_util",
+        ":server_core",
+        "//tensorflow_serving/apis:classification_cc_proto",
+        "//tensorflow_serving/apis:predict_cc_proto",
+        "//tensorflow_serving/apis:regression_cc_proto",
+        "//tensorflow_serving/core:availability_preserving_policy",
+        "//tensorflow_serving/core/test_util:test_main",
+        "//tensorflow_serving/servables/tensorflow:session_bundle_config_cc_proto",
+        "//tensorflow_serving/test_util",
+        "@com_github_grpc_grpc//:grpc++",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest",
+        "@org_tensorflow//tensorflow/core:framework",
+        "@org_tensorflow//tensorflow/core:lib",
+        "@org_tensorflow//tensorflow/core:protos_all_cc",
+        "@org_tensorflow//tensorflow/core:test",
     ],
 )
 
@@ -292,6 +339,7 @@ cc_library(
     deps = [
         ":http_rest_api_handler",
         ":http_rest_api_util",
+        ":metric_util",
         ":server_core",
         ":server_init",
         "//tensorflow_serving/config:monitoring_config_cc_proto",
@@ -301,6 +349,7 @@ cc_library(
         "//tensorflow_serving/util/net_http/public:shared_files",
         "//tensorflow_serving/util/net_http/server/public:http_server",
         "//tensorflow_serving/util/net_http/server/public:http_server_api",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_googlesource_code_re2//:re2",
@@ -666,7 +715,9 @@ cc_library(
     hdrs = ["tfrt_prediction_service_impl.h"],
     deps = [
         ":grpc_status_util",
+        ":metric_util",
         ":prediction_service_util",
+        ":server_core",
         "//tensorflow_serving/apis:inference_cc_proto",
         "//tensorflow_serving/apis:model_cc_proto",
         "//tensorflow_serving/apis:prediction_service_cc_proto",

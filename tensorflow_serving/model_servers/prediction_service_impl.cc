@@ -16,7 +16,10 @@ limitations under the License.
 #include "tensorflow_serving/model_servers/prediction_service_impl.h"
 
 #include "grpc/grpc.h"
+#include "absl/status/status.h"
 #include "tensorflow_serving/model_servers/grpc_status_util.h"
+#include "tensorflow_serving/model_servers/metric_util.h"
+#include "tensorflow_serving/model_servers/server_core.h"
 #include "tensorflow_serving/servables/tensorflow/classification_service.h"
 #include "tensorflow_serving/servables/tensorflow/get_model_metadata_impl.h"
 #include "tensorflow_serving/servables/tensorflow/multi_inference_helper.h"
@@ -56,7 +59,9 @@ ScopedThreadPools GetThreadPools(ThreadPoolFactory *thread_pool_factory) {
   } else {
     VLOG(1) << "Predict failed: " << status.error_message();
   }
-  RecordModelRequestCount(request->model_spec().name(), tf_status);
+  RecordModelRequestCount(
+      GetMetricModelName(*core_, request->model_spec().name(), tf_status),
+      tf_status);
 
   return status;
 }
@@ -95,7 +100,9 @@ ScopedThreadPools GetThreadPools(ThreadPoolFactory *thread_pool_factory) {
   } else {
     VLOG(1) << "Classify request failed: " << status.error_message();
   }
-  RecordModelRequestCount(request->model_spec().name(), tf_status);
+  RecordModelRequestCount(
+      GetMetricModelName(*core_, request->model_spec().name(), tf_status),
+      tf_status);
 
   return status;
 }
@@ -123,7 +130,9 @@ ScopedThreadPools GetThreadPools(ThreadPoolFactory *thread_pool_factory) {
   } else {
     VLOG(1) << "Regress request failed: " << status.error_message();
   }
-  RecordModelRequestCount(request->model_spec().name(), tf_status);
+  RecordModelRequestCount(
+      GetMetricModelName(*core_, request->model_spec().name(), tf_status),
+      tf_status);
 
   return status;
 }

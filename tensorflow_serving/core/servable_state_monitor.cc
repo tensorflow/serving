@@ -23,6 +23,7 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "tensorflow/core/lib/core/notification.h"
 #include "tensorflow/core/lib/gtl/cleanup.h"
+#include "tensorflow/core/platform/mutex.h"
 #include "tensorflow_serving/core/servable_state.h"
 
 namespace tensorflow {
@@ -157,6 +158,11 @@ absl::optional<ServableState> ServableStateMonitor::GetState(
     return std::nullopt;
   }
   return state_and_time->state;
+}
+
+bool ServableStateMonitor::HasServable(const std::string& servable_name) const {
+  tf_shared_lock l(mu_);
+  return states_.find(servable_name) != states_.end();
 }
 
 ServableStateMonitor::VersionMap ServableStateMonitor::GetVersionStates(

@@ -23,7 +23,9 @@ limitations under the License.
 #include "tensorflow_serving/apis/model.pb.h"
 #include "tensorflow_serving/core/servable_handle.h"
 #include "tensorflow_serving/model_servers/grpc_status_util.h"
+#include "tensorflow_serving/model_servers/metric_util.h"
 #include "tensorflow_serving/model_servers/prediction_service_util.h"
+#include "tensorflow_serving/model_servers/server_core.h"
 #include "tensorflow_serving/servables/tensorflow/servable.h"
 #include "tensorflow_serving/servables/tensorflow/tfrt_get_model_metadata_impl.h"
 #include "tensorflow_serving/servables/tensorflow/util.h"
@@ -66,7 +68,9 @@ absl::Time TfrtPredictionServiceImpl::GetRequestDeadline(
   } else {
     VLOG(1) << "TFRT Predict failed: " << status.error_message();
   }
-  RecordModelRequestCount(request->model_spec().name(), tf_status);
+  RecordModelRequestCount(
+      GetMetricModelName(*core_, request->model_spec().name(), tf_status),
+      tf_status);
 
   return status;
 }
@@ -108,7 +112,9 @@ absl::Time TfrtPredictionServiceImpl::GetRequestDeadline(
   } else {
     VLOG(1) << "TFRT Classify request failed: " << status.error_message();
   }
-  RecordModelRequestCount(request->model_spec().name(), tf_status);
+  RecordModelRequestCount(
+      GetMetricModelName(*core_, request->model_spec().name(), tf_status),
+      tf_status);
 
   return status;
 }
@@ -139,7 +145,9 @@ absl::Time TfrtPredictionServiceImpl::GetRequestDeadline(
   } else {
     VLOG(1) << "TFRT Regress request failed: " << status.error_message();
   }
-  RecordModelRequestCount(request->model_spec().name(), tf_status);
+  RecordModelRequestCount(
+      GetMetricModelName(*core_, request->model_spec().name(), tf_status),
+      tf_status);
 
   return status;
 }

@@ -19,6 +19,7 @@ limitations under the License.
 #include <deque>
 #include <functional>
 #include <map>
+#include <string>
 
 #include "absl/time/time.h"
 #include "absl/types/optional.h"
@@ -94,6 +95,11 @@ class ServableStateMonitor {
   /// servable is not being tracked.
   absl::optional<ServableStateAndTime> GetStateAndTime(
       const ServableId& servable_id) const TF_LOCKS_EXCLUDED(mu_);
+
+  /// Returns true if any version of the given servable name has ever been
+  /// observed by this monitor (including unloaded or errored servables).
+  bool HasServable(const std::string& servable_name) const
+      TF_LOCKS_EXCLUDED(mu_);
 
   /// Returns the current states of all tracked versions of the given servable,
   /// if any.

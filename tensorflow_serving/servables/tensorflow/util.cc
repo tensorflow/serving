@@ -126,7 +126,7 @@ monitoring::Counter<1>* GetExampleCountTotal() { return example_count_total; }
 }  // namespace internal
 
 // Metrics by model
-void RecordModelRequestCount(const std::string& model_name,
+void RecordModelRequestCount(absl::string_view model_name,
                              const absl::Status& status) {
   model_request_status_count_total
       ->GetCell(model_name,
