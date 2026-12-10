@@ -751,9 +751,13 @@ absl::Status ServerCore::ConnectAdaptersToManagerAndAwaitModelLoads(
   }
   adapter_list.push_back(adapters->error_adapter.get());
 
+  // Use a local unbounded monitor for initial model loading so any
+  // max_unloaded_servables cap on servable_state_monitor_ cannot evict failed
+  // initial loads before ConnectSourcesWithFastInitialLoad observes them.
+  ServableStateMonitor initial_load_monitor(servable_event_bus_.get());
   const absl::Status status = ConnectSourcesWithFastInitialLoad(
-      manager_.get(), adapter_list, servable_state_monitor_.get(),
-      models_to_await, options_.num_initial_load_threads);
+      manager_.get(), adapter_list, &initial_load_monitor, models_to_await,
+      options_.num_initial_load_threads);
   if (!status.ok()) {
     VLOG(1) << "Unable to ConnectSourcesWithFastInitialLoad due to: " << status;
     return status;

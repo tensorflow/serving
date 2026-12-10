@@ -645,6 +645,196 @@ TEST_F(ServableStateMonitorTest, HasServable) {
   EXPECT_FALSE(monitor_->HasServable("unknown"));
 }
 
+TEST_F(ServableStateMonitorTest, MaxUnloadedServablesEvictsOldestAndEmptyKeys) {
+  ServableStateMonitor::Options options;
+  options.max_unloaded_servables = 2;
+  monitor_ = std::make_unique<ServableStateMonitor>(bus_.get(), options);
+
+  // Live servable is never evicted.
+  const ServableState live_state = {ServableId{"live", 1},
+                                    ServableState::ManagerState::kAvailable,
+                                    absl::OkStatus()};
+  env_->AdvanceByMicroseconds(1);
+  const ServableStateAndTime live_state_and_time = {live_state, 1};
+  bus_->Publish(live_state);
+
+  // Two unloaded servables fit within the cap of 2.
+  const ServableState end_a = {ServableId{"a", 1},
+                               ServableState::ManagerState::kEnd,
+                               absl::InternalError("err_a")};
+  env_->AdvanceByMicroseconds(1);
+  bus_->Publish(end_a);
+
+  const ServableState end_b = {
+      ServableId{"b", 1}, ServableState::ManagerState::kEnd, absl::OkStatus()};
+  env_->AdvanceByMicroseconds(1);
+  const ServableStateAndTime end_b_and_time = {end_b, 3};
+  bus_->Publish(end_b);
+
+  // Duplicate kEnd for "a" does not double-count against the cap.
+  env_->AdvanceByMicroseconds(1);
+  const ServableStateAndTime end_a_dup_and_time = {end_a, 4};
+  bus_->Publish(end_a);
+  EXPECT_TRUE(monitor_->HasServable("a"));
+  EXPECT_TRUE(monitor_->HasServable("b"));
+  EXPECT_THAT(monitor_->GetAllServableStates(),
+              UnorderedElementsAre(
+                  Pair("live", ElementsAre(Pair(1, live_state_and_time))),
+                  Pair("a", ElementsAre(Pair(1, end_a_dup_and_time))),
+                  Pair("b", ElementsAre(Pair(1, end_b_and_time)))));
+
+  // A third unloaded servable evicts the oldest ("a") and erases its key.
+  const ServableState end_c = {
+      ServableId{"c", 1}, ServableState::ManagerState::kEnd, absl::OkStatus()};
+  env_->AdvanceByMicroseconds(1);
+  const ServableStateAndTime end_c_and_time = {end_c, 5};
+  bus_->Publish(end_c);
+
+  EXPECT_FALSE(monitor_->HasServable("a"));
+  EXPECT_TRUE(monitor_->HasServable("b"));
+  EXPECT_TRUE(monitor_->HasServable("c"));
+  EXPECT_THAT(monitor_->GetAllServableStates(),
+              UnorderedElementsAre(
+                  Pair("live", ElementsAre(Pair(1, live_state_and_time))),
+                  Pair("b", ElementsAre(Pair(1, end_b_and_time))),
+                  Pair("c", ElementsAre(Pair(1, end_c_and_time)))));
+}
+
+TEST_F(ServableStateMonitorTest, MaxUnloadedServablesPreservesLiveVersion) {
+  ServableStateMonitor::Options options;
+  options.max_unloaded_servables = 1;
+  monitor_ = std::make_unique<ServableStateMonitor>(bus_.get(), options);
+
+  const ServableState foo_v1_end = {ServableId{"foo", 1},
+                                    ServableState::ManagerState::kEnd,
+                                    absl::OkStatus()};
+  const ServableState foo_v2_avail = {ServableId{"foo", 2},
+                                      ServableState::ManagerState::kAvailable,
+                                      absl::OkStatus()};
+  const ServableState bar_v1_end = {ServableId{"bar", 1},
+                                    ServableState::ManagerState::kEnd,
+                                    absl::OkStatus()};
+  env_->AdvanceByMicroseconds(1);
+  bus_->Publish(foo_v1_end);
+  env_->AdvanceByMicroseconds(1);
+  const ServableStateAndTime foo_v2_and_time = {foo_v2_avail, 2};
+  bus_->Publish(foo_v2_avail);
+  env_->AdvanceByMicroseconds(1);
+  const ServableStateAndTime bar_v1_and_time = {bar_v1_end, 3};
+  bus_->Publish(bar_v1_end);
+
+  // Evicting ("foo", 1) keeps "foo" and its live version 2.
+  EXPECT_TRUE(monitor_->HasServable("foo"));
+  EXPECT_THAT(
+      monitor_->GetAllServableStates(),
+      UnorderedElementsAre(Pair("foo", ElementsAre(Pair(2, foo_v2_and_time))),
+                           Pair("bar", ElementsAre(Pair(1, bar_v1_and_time)))));
+}
+
+TEST_F(ServableStateMonitorTest, MaxUnloadedServablesReloadRemovesFromQueue) {
+  ServableStateMonitor::Options options;
+  options.max_unloaded_servables = 1;
+  monitor_ = std::make_unique<ServableStateMonitor>(bus_.get(), options);
+
+  const ServableState foo_end = {ServableId{"foo", 1},
+                                 ServableState::ManagerState::kEnd,
+                                 absl::OkStatus()};
+  const ServableState foo_start = {ServableId{"foo", 1},
+                                   ServableState::ManagerState::kStart,
+                                   absl::OkStatus()};
+  const ServableState bar_end = {ServableId{"bar", 1},
+                                 ServableState::ManagerState::kEnd,
+                                 absl::OkStatus()};
+  env_->AdvanceByMicroseconds(1);
+  bus_->Publish(foo_end);
+  env_->AdvanceByMicroseconds(1);
+  const ServableStateAndTime foo_start_and_time = {foo_start, 2};
+  bus_->Publish(foo_start);
+  env_->AdvanceByMicroseconds(1);
+  const ServableStateAndTime bar_end_and_time = {bar_end, 3};
+  bus_->Publish(bar_end);
+
+  EXPECT_THAT(monitor_->GetAllServableStates(),
+              UnorderedElementsAre(
+                  Pair("foo", ElementsAre(Pair(1, foo_start_and_time))),
+                  Pair("bar", ElementsAre(Pair(1, bar_end_and_time)))));
+}
+
+TEST_F(ServableStateMonitorTest, MaxUnloadedServablesStillNotifiesWaiters) {
+  ServableStateMonitor::Options options;
+  options.max_unloaded_servables = 1;
+  monitor_ = std::make_unique<ServableStateMonitor>(bus_.get(), options);
+
+  bus_->Publish({ServableId{"old", 1}, ServableState::ManagerState::kEnd,
+                 absl::OkStatus()});
+
+  bool notified = false;
+  bool reached_goal = true;
+  monitor_->NotifyWhenServablesReachState(
+      {ServableRequest::Specific("target", 1)},
+      ServableState::ManagerState::kAvailable,
+      [&](const bool reached,
+          const std::map<ServableId, ServableState::ManagerState>& states) {
+        notified = true;
+        reached_goal = reached;
+        EXPECT_THAT(states,
+                    ElementsAre(Pair(ServableId{"target", 1},
+                                     ServableState::ManagerState::kEnd)));
+      });
+
+  bus_->Publish({ServableId{"target", 1}, ServableState::ManagerState::kEnd,
+                 absl::InternalError("load failed")});
+  EXPECT_TRUE(notified);
+  EXPECT_FALSE(reached_goal);
+  EXPECT_FALSE(monitor_->HasServable("old"));
+  EXPECT_TRUE(monitor_->HasServable("target"));
+}
+
+TEST_F(ServableStateMonitorTest,
+       MaxUnloadedServablesDefersEvictionWhileWaiterPending) {
+  ServableStateMonitor::Options options;
+  options.max_unloaded_servables = 1;
+  monitor_ = std::make_unique<ServableStateMonitor>(bus_.get(), options);
+
+  bool notified = false;
+  bool reached_goal = true;
+  monitor_->NotifyWhenServablesReachState(
+      {ServableRequest::Specific("a", 1), ServableRequest::Specific("b", 1),
+       ServableRequest::Specific("c", 1)},
+      ServableState::ManagerState::kAvailable,
+      [&](const bool reached,
+          const std::map<ServableId, ServableState::ManagerState>& states) {
+        notified = true;
+        reached_goal = reached;
+        EXPECT_THAT(
+            states,
+            UnorderedElementsAre(
+                Pair(ServableId{"a", 1}, ServableState::ManagerState::kEnd),
+                Pair(ServableId{"b", 1}, ServableState::ManagerState::kEnd),
+                Pair(ServableId{"c", 1},
+                     ServableState::ManagerState::kAvailable)));
+      });
+
+  // Two failures exceed max_unloaded_servables (1), but eviction is deferred
+  // while the waiter is still pending.
+  bus_->Publish({ServableId{"a", 1}, ServableState::ManagerState::kEnd,
+                 absl::InternalError("fail_a")});
+  bus_->Publish({ServableId{"b", 1}, ServableState::ManagerState::kEnd,
+                 absl::InternalError("fail_b")});
+  EXPECT_FALSE(notified);
+  EXPECT_TRUE(monitor_->HasServable("a"));
+  EXPECT_TRUE(monitor_->HasServable("b"));
+
+  // Once "c" reaches kAvailable, the waiter fires and deferred eviction runs.
+  bus_->Publish({ServableId{"c", 1}, ServableState::ManagerState::kAvailable,
+                 absl::OkStatus()});
+  EXPECT_TRUE(notified);
+  EXPECT_FALSE(reached_goal);
+  EXPECT_FALSE(monitor_->HasServable("a"));
+  EXPECT_TRUE(monitor_->HasServable("b"));
+  EXPECT_TRUE(monitor_->HasServable("c"));
+}
+
 }  // namespace
 }  // namespace serving
 }  // namespace tensorflow

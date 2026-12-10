@@ -15,6 +15,7 @@ limitations under the License.
 
 #include "tensorflow_serving/core/servable_state_monitor.h"
 
+#include <algorithm>
 #include <map>
 #include <utility>
 #include <vector>
@@ -203,6 +204,7 @@ void ServableStateMonitor::ForgetUnloadedServableStates() {
       version_map.erase(version);
     }
   }
+  unloaded_servables_.clear();
 }
 
 ServableStateMonitor::ServableSet
@@ -276,6 +278,33 @@ bool ServableStateMonitor::WaitUntilServablesReachState(
 void ServableStateMonitor::PreHandleEvent(
     const EventBus<ServableState>::EventAndTime& state_and_time) {}
 
+void ServableStateMonitor::EvictOldestUnloadedServables() {
+  // Defer eviction while state-reached notification requests are pending so
+  // awaited kEnd entries remain visible to ShouldSendStateReachedNotification.
+  if (!servable_state_notification_requests_.empty()) {
+    return;
+  }
+  while (unloaded_servables_.size() > options_.max_unloaded_servables) {
+    const ServableId oldest_id = unloaded_servables_.front();
+    unloaded_servables_.pop_front();
+    auto servable_it = states_.find(oldest_id.name);
+    if (servable_it == states_.end()) {
+      continue;
+    }
+    VersionMap& version_map = servable_it->second;
+    auto version_it = version_map.find(oldest_id.version);
+    if (version_it == version_map.end() ||
+        version_it->second.state.manager_state !=
+            ServableState::ManagerState::kEnd) {
+      continue;
+    }
+    version_map.erase(version_it);
+    if (version_map.empty()) {
+      states_.erase(servable_it);
+    }
+  }
+}
+
 void ServableStateMonitor::HandleEvent(
     const EventBus<ServableState>::EventAndTime& event_and_time) {
   PreHandleEvent(event_and_time);
@@ -286,10 +315,28 @@ void ServableStateMonitor::HandleEvent(
   mutex_lock l(mu_);
   const ServableStateAndTime state_and_time = {
       event_and_time.event, event_and_time.event_time_micros};
-  states_[state_and_time.state.id.name][state_and_time.state.id.version] =
-      state_and_time;
+  VersionMap& version_map = states_[state_and_time.state.id.name];
+  auto [version_it, inserted] =
+      version_map.try_emplace(state_and_time.state.id.version, state_and_time);
+  const bool was_end = !inserted && version_it->second.state.manager_state ==
+                                        ServableState::ManagerState::kEnd;
+  const bool is_end =
+      state_and_time.state.manager_state == ServableState::ManagerState::kEnd;
+  version_it->second = state_and_time;
   UpdateLiveStates(state_and_time, &live_states_);
   MaybeSendStateReachedNotifications();
+
+  if (options_.max_unloaded_servables > 0) {
+    if (!was_end && is_end) {
+      unloaded_servables_.push_back(state_and_time.state.id);
+      EvictOldestUnloadedServables();
+    } else if (was_end && !is_end) {
+      unloaded_servables_.erase(
+          std::remove(unloaded_servables_.begin(), unloaded_servables_.end(),
+                      state_and_time.state.id),
+          unloaded_servables_.end());
+    }
+  }
 
   if (options_.max_count_log_events == 0) {
     return;
@@ -354,6 +401,10 @@ void ServableStateMonitor::MaybeSendStateReachedNotifications() {
     } else {
       ++iter;
     }
+  }
+  if (options_.max_unloaded_servables > 0 &&
+      servable_state_notification_requests_.empty()) {
+    EvictOldestUnloadedServables();
   }
 }
 
