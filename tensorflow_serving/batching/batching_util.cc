@@ -15,6 +15,7 @@ limitations under the License.
 
 #include "tensorflow_serving/batching/batching_util.h"
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <utility>
@@ -54,7 +55,9 @@ template <int num_dims>
 Eigen::array<OneDimPadding, num_dims> CreatePadding(
     Tensor tensor, absl::Span<const int> max_dim_sizes) {
   Eigen::array<OneDimPadding, num_dims> padding;
-  for (unsigned int i = 0; i < max_dim_sizes.size(); ++i) {
+  // One entry per dimension of `tensor`. AddPadding() has already checked that
+  // `max_dim_sizes` covers exactly those dimensions.
+  for (int i = 0; i < num_dims; ++i) {
     if (i > 0 && max_dim_sizes[i] - tensor.dim_size(i) > 0) {
       padding[i] = {0, max_dim_sizes[i] - tensor.dim_size(i)};
     } else {
@@ -173,7 +176,12 @@ std::map<std::string, std::vector<int>> CalculateMaxDimSizes(
 
       std::vector<int>& max_dim_sizes_for_one_input =
           max_dim_sizes[tensor_name];
-      for (int j = 0; j < tensor.dims(); ++j) {
+      // The entry was sized from the first task's rank, and tasks in one batch
+      // can carry tensors of different rank under the same name, so merge only
+      // the dimensions the entry covers. AddPadding() rejects the mismatch.
+      const int merged_rank = std::min(
+          tensor.dims(), static_cast<int>(max_dim_sizes_for_one_input.size()));
+      for (int j = 0; j < merged_rank; ++j) {
         const int old_max_size = max_dim_sizes_for_one_input[j];
         if (tensor.shape().dim_size(j) > old_max_size) {
           max_dim_sizes_for_one_input[j] = tensor.shape().dim_size(j);
@@ -187,6 +195,13 @@ std::map<std::string, std::vector<int>> CalculateMaxDimSizes(
 absl::Status AddPadding(const Tensor& tensor,
                         absl::Span<const int> max_dim_sizes,
                         Tensor* padded_tensor) {
+  if (static_cast<int>(max_dim_sizes.size()) != tensor.dims()) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        "Tensors with the same name in one batch must have the same rank; got "
+        "rank ",
+        tensor.dims(), " but max_dim_sizes covers ", max_dim_sizes.size(),
+        " dimensions."));
+  }
   const DataType input_dtype = tensor.dtype();
   absl::Status padding_status;
 #define CASE(type)                                                           \
