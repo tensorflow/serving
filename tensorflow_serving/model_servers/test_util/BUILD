@@ -128,7 +128,6 @@ py_library(
         "noasan",  # b/136281879
         "notsan",
     ],
-    type_checking = False,
     deps = [
         "//tensorflow_serving/apis:predict_proto_py_pb2",
         "//tensorflow_serving/apis:prediction_service_proto_py_pb2",

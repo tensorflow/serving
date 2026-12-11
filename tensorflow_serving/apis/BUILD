@@ -216,7 +216,6 @@ py_library(
         "prediction_service_pb2_grpc.py",
     ],
     srcs_version = "PY2AND3",
-    type_checking = False,
     deps = [
         ":classification_proto_py_pb2",
         ":get_model_metadata_proto_py_pb2",
@@ -313,7 +312,6 @@ py_library(
         "model_service_pb2_grpc.py",
     ],
     srcs_version = "PY2AND3",
-    type_checking = False,
     deps = [
         ":get_model_status_proto_py_pb2",
         ":model_management_proto_py_pb2",

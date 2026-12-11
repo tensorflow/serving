@@ -57,5 +57,4 @@ py_binary(
         "//conditions:default": None,
     }),
     srcs_version = "PY3",
-    type_checking = False,
 )

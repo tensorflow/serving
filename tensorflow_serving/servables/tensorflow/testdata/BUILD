@@ -59,7 +59,6 @@ py_binary(
         }),
     ),
     srcs_version = "PY3",
-    type_checking = False,
 )
 
 py_binary(
@@ -75,7 +74,6 @@ py_binary(
         }),
     ),
     srcs_version = "PY3",
-    type_checking = False,
 )
 
 py_binary(
@@ -91,7 +89,6 @@ py_binary(
         }),
     ),
     srcs_version = "PY3",
-    type_checking = False,
     deps = ["@org_tensorflow//tensorflow/lite/tools/signature:signature_def_utils"],
 )
 
@@ -109,7 +106,6 @@ py_binary(
     ),
     main = "parse_example_tflite.py",
     srcs_version = "PY3",
-    type_checking = False,
     deps = ["@org_tensorflow//tensorflow/lite/tools/signature:signature_def_utils"],
 )
 
