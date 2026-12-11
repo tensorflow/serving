@@ -675,6 +675,7 @@ py_test(
         "noasan",  # b/136281879
         "nomsan",  # b/165917680
     ],
+    type_checking = False,
     deps = [
         "//tensorflow_serving/apis:model_service_proto_py_pb2",
         "//tensorflow_serving/apis:prediction_service_proto_py_pb2",
@@ -693,6 +694,7 @@ py_binary(
         "//conditions:default": None,
     }),
     srcs_version = "PY2AND3",
+    type_checking = False,
     deps = ["//tensorflow_serving/apis:prediction_service_proto_py_pb2"],
 )
 
@@ -707,6 +709,7 @@ py_binary(
         }),
     ),
     srcs_version = "PY2AND3",
+    type_checking = False,
 )
 
 cc_library(
