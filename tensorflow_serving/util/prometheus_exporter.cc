@@ -30,12 +30,45 @@ namespace serving {
 namespace {
 
 std::string SanitizeLabelValue(const std::string& value) {
-  // Backslash and double quote have to be escaped.
-  std::string new_value = value;
-  // Replace \ with \\.
-  RE2::GlobalReplace(&new_value, "\\\\", "\\\\\\\\");
-  // Replace " with \".
-  RE2::GlobalReplace(&new_value, "\"", "\\\\\"");
+  // Per the Prometheus text exposition format, backslash, double-quote, and
+  // line-feed MUST be escaped in label values. Those are the only escape
+  // sequences the format defines, and strict parsers reject a page containing
+  // any other one (e.g. "\r" or "\t"), so every other character is emitted
+  // as-is.
+  // See: https://prometheus.io/docs/instrumenting/exposition_formats/
+  //
+  // Why a single-pass switch rather than RE2::GlobalReplace calls:
+  //
+  // 1. Ordering constraint. RE2::GlobalReplace mutates the string in place, so
+  //    the backslash escape MUST run before any other escape that introduces a
+  //    backslash. For example, escaping '\n' before '\\' would turn the newly
+  //    inserted '\' into '\\', yielding "\\n" instead of "\n". The switch has
+  //    no such ordering constraint: every character is handled exactly once.
+  //
+  // 2. Readability and auditability. RE2 rewrite strings layer C++ string
+  //    escaping on top of RE2 rewrite escaping, making them hard to verify
+  //    (e.g. "\\\\\\\\" to match one backslash and replace with two). A switch
+  //    on a char maps each input character directly to its output sequence.
+  //
+  // 3. Performance. Each GlobalReplace call makes a full pass over the string.
+  //    The switch processes every character in a single pass.
+  std::string new_value;
+  new_value.reserve(value.size());
+  for (const char c : value) {
+    switch (c) {
+      case '\\':
+        new_value.append("\\\\");
+        break;
+      case '"':
+        new_value.append("\\\"");
+        break;
+      case '\n':
+        new_value.append("\\n");
+        break;
+      default:
+        new_value.push_back(c);
+    }
+  }
   return new_value;
 }
 
