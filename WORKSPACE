@@ -24,11 +24,11 @@ local_repository(
 load("//tensorflow_serving:repo.bzl", "tensorflow_http_archive")
 tensorflow_http_archive(
     name = "org_tensorflow",
-    # Pinned to TF 2.22.0-rc0 release commit; git_commit is placed before sha256 to
+    # Pinned to TF 2.22.0 release commit; git_commit is placed before sha256 to
     # prevent ml-serving-oss-releaser (update_workspace_commit.py) from
     # overwriting this pin with continuous_tf_head.
-    git_commit = "160ece53b82229862412699ff770232d2c3e1313",
-    sha256 = "2edbc9f88eae860371cb19ec785315ba3eed90d0ec8db35b1d666f155d34d213",
+    git_commit = "b3c3b32d1f3d78ea64e375cf9cd344119e5a4120",
+    sha256 = "fe0826a42d59c7513ff3ba4b200d8faa0f0e9aa98715146c347ca2062b01ab2a",
     patch = "//third_party/tensorflow:tensorflow.patch",
     patch_cmds = [
         """python3 -c 'import re, glob
