@@ -92,10 +92,10 @@ def tf_serving_workspace():
     # https://github.com/tensorflow/text/blob/master/oss_scripts/model_server/save_models.py
     http_archive(
         name = "org_tensorflow_text",
-        sha256 = "64c386fe7698a37768699020803ff558a52be4d98fca34e6f7711c7e37a6fe2d",
-        strip_prefix = "text-2.22.0rc0",
+        sha256 = "57ea3e9820acef8d2b9eaae3df0dead28a567359f3e27f6f2cf4f99a1d48715a",
+        strip_prefix = "text-2.22.0",
         urls = [
-            "https://github.com/tensorflow/text/archive/refs/tags/v2.22.0rc0.zip",
+            "https://github.com/tensorflow/text/archive/refs/tags/v2.22.0.zip",
         ],
         repo_mapping = {
             "@com_google_re2": "@com_googlesource_code_re2",
