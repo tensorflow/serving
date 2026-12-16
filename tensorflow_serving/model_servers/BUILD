@@ -464,7 +464,7 @@ SUPPORTED_TENSORFLOW_OPS = if_v2([]) + if_not_v2([
     "@org_tensorflow_text//tensorflow_text:ops_lib",
     # Support for TensorFlow Decision Forests inference ops.
     # [September 2022] This dependency adds 3 MB to the model server (352 MB -> 355 MB i.e. +0.8%).
-    "@org_tensorflow_decision_forests//tensorflow_decision_forests/tensorflow/ops/inference:kernel_and_op",
+    "@ydf//yggdrasil_decision_forests/port/tensorflow/ydf_tf:kernel_and_op",
 ]
 
 cc_library(
@@ -697,7 +697,7 @@ pkg_deb(
     homepage = "https://github.com/tensorflow/serving",
     maintainer = "TensorFlow Serving team",
     package = "tensorflow-model-server",
-    version = "2.22.0-rc0",  # Set when releasing a new version of TensorFlow Serving (e.g. 1.0.0).
+    version = "2.22.0",  # Set when releasing a new version of TensorFlow Serving (e.g. 1.0.0).
 )
 
 # Build with '-c opt'
@@ -708,5 +708,5 @@ pkg_deb(
     homepage = "https://github.com/tensorflow/serving",
     maintainer = "TensorFlow Serving team",
     package = "tensorflow-model-server-universal",
-    version = "2.22.0-rc0",  # Set when releasing a new version of TensorFlow Serving (e.g. 1.0.0).
+    version = "2.22.0",  # Set when releasing a new version of TensorFlow Serving (e.g. 1.0.0).
 )
