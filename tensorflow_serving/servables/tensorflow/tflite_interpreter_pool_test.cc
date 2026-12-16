@@ -14,6 +14,7 @@ limitations under the License.
 ==============================================================================*/
 #include "tensorflow_serving/servables/tensorflow/tflite_interpreter_pool.h"
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <utility>
@@ -22,6 +23,9 @@ limitations under the License.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "absl/base/attributes.h"
+#include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "tensorflow/core/example/example.pb.h"
 #include "tensorflow/core/example/feature.pb.h"
 #include "tensorflow/core/lib/core/status_test_util.h"
@@ -148,10 +152,9 @@ TEST(TfLiteInterpreterWrapper, TfLiteInterpreterWrapperTest) {
     expected_input_strs.push_back(str);
   }
   data.push_back(&t);
-  ASSERT_FALSE(interpreter_wrapper->SetStringData(
-                   data, tensor, -1, actual_batch_size) == absl::OkStatus());
-  TF_ASSERT_OK(
-      interpreter_wrapper->SetStringData(data, tensor, idx, actual_batch_size));
+  ASSERT_FALSE(interpreter_wrapper->SetStringData(data, tensor, -1) ==
+               absl::OkStatus());
+  TF_ASSERT_OK(interpreter_wrapper->SetStringData(data, tensor, idx));
   auto wrapped = interpreter_wrapper->Get();
   ASSERT_EQ(wrapped->inputs().size(), 1);
   int input_idx = wrapped->inputs()[0];
@@ -176,6 +179,125 @@ TEST(TfLiteInterpreterWrapper, TfLiteInterpreterWrapperTest) {
       absl::Span<const std::string>(
           ExtractVector<std::string>(tflite_tensor).data(), actual_batch_size),
       ::testing::ElementsAreArray(expected_strs));
+}
+
+// Regression test: SetStringData must not heap-overflow when the input string
+// tensor has rank > 1. Verifies that the buffer is not under-allocated when
+// the offset table is filled for all flattened elements.
+TEST(TfLiteInterpreterWrapper, SetStringDataRank2NoBufOverflow) {
+  std::string model_bytes;
+  TF_ASSERT_OK(ReadFileToString(Env::Default(),
+                                test_util::TestSrcDirPath(kParseExampleModel),
+                                &model_bytes));
+  auto model = tflite::FlatBufferModel::BuildFromModel(
+      flatbuffers::GetRoot<tflite::Model>(model_bytes.data()));
+  tflite::ops::builtin::BuiltinOpResolver resolver;
+  tflite::ops::custom::AddParseExampleOp(&resolver);
+  std::unique_ptr<tflite::Interpreter> interpreter;
+  ASSERT_EQ(tflite::InterpreterBuilder(*model, resolver)(&interpreter,
+                                                         /*num_threads=*/1),
+            kTfLiteOk);
+  ASSERT_EQ(interpreter->inputs().size(), 1);
+  const int idx = interpreter->inputs()[0];
+  auto* tflite_tensor = interpreter->tensor(idx);
+  ASSERT_EQ(tflite_tensor->type, kTfLiteString);
+
+  // Resize to accommodate a [1, K] batch: the first dimension is 1 but the
+  // flattened element count is K.
+  constexpr int kBatchSize = 1;
+  constexpr int kK = 4;
+  interpreter->ResizeInputTensor(idx, {kBatchSize * kK});
+  ASSERT_EQ(interpreter->AllocateTensors(), kTfLiteOk);
+
+  auto interpreter_wrapper =
+      std::make_unique<TfLiteInterpreterWrapper>(std::move(interpreter));
+  interpreter_wrapper->SetBatchSize(kBatchSize * kK);
+
+  // Build a rank-2 TF tensor with shape [kBatchSize, kK] filled with strings.
+  TensorShape shape;
+  shape.AddDim(kBatchSize);
+  shape.AddDim(kK);
+  Tensor t(DT_STRING, shape);
+  for (int i = 0; i < kBatchSize * kK; ++i) {
+    t.flat<tstring>()(i) = absl::StrCat("s", i);
+  }
+  std::vector<const Tensor*> data = {&t};
+
+  // With the fix, SetStringData must succeed without heap corruption and encode
+  // all kBatchSize * kK strings into the TFLite buffer.
+  TF_ASSERT_OK(interpreter_wrapper->SetStringData(data, tflite_tensor, idx));
+  EXPECT_EQ(tflite::GetStringCount(tflite_tensor), kBatchSize * kK);
+  for (int i = 0; i < kBatchSize * kK; ++i) {
+    auto ref = tflite::GetString(tflite_tensor, i);
+    EXPECT_EQ(absl::string_view(ref.str, ref.len), absl::StrCat("s", i));
+  }
+}
+
+// SetStringData must reject input that does not fit the int32_t offsets of the
+// tflite string buffer, without touching the previously set buffer.
+TEST(TfLiteInterpreterWrapper, SetStringDataRejectsOversizedInput) {
+  std::string model_bytes;
+  TF_ASSERT_OK(ReadFileToString(Env::Default(),
+                                test_util::TestSrcDirPath(kParseExampleModel),
+                                &model_bytes));
+  auto model = tflite::FlatBufferModel::BuildFromModel(
+      flatbuffers::GetRoot<tflite::Model>(model_bytes.data()));
+  tflite::ops::builtin::BuiltinOpResolver resolver;
+  tflite::ops::custom::AddParseExampleOp(&resolver);
+  std::unique_ptr<tflite::Interpreter> interpreter;
+  ASSERT_EQ(tflite::InterpreterBuilder(*model, resolver)(&interpreter,
+                                                         /*num_threads=*/1),
+            kTfLiteOk);
+  ASSERT_EQ(interpreter->inputs().size(), 1);
+  const int idx = interpreter->inputs()[0];
+  auto* tflite_tensor = interpreter->tensor(idx);
+  ASSERT_EQ(tflite_tensor->type, kTfLiteString);
+  interpreter->ResizeInputTensor(idx, {1});
+  ASSERT_EQ(interpreter->AllocateTensors(), kTfLiteOk);
+  auto interpreter_wrapper =
+      std::make_unique<TfLiteInterpreterWrapper>(std::move(interpreter));
+
+  Tensor small(DT_STRING, TensorShape({1}));
+  small.flat<tstring>()(0) = "small";
+  TF_ASSERT_OK(
+      interpreter_wrapper->SetStringData({&small}, tflite_tensor, idx));
+  const char* const buffer_before = tflite_tensor->data.raw;
+  const size_t bytes_before = tflite_tensor->bytes;
+
+  // Reference the same tensor many times, so the packed size crosses the limit
+  // without the test allocating that much memory.
+  constexpr int kNumRefs = 2048;
+  constexpr size_t kMebibyte = size_t{1} << 20;
+
+  // 2048 strings of 1 MiB: the string bytes alone are 2^31, one more than fits.
+  Tensor strings_too_large(DT_STRING, TensorShape({1}));
+  strings_too_large.flat<tstring>()(0) = std::string(kMebibyte, 'x');
+  const std::vector<const Tensor*> strings_too_large_refs(kNumRefs,
+                                                          &strings_too_large);
+  EXPECT_FALSE(interpreter_wrapper
+                   ->SetStringData(strings_too_large_refs, tflite_tensor, idx)
+                   .ok());
+
+  // 2048 strings of 1 MiB - 4 bytes: the string bytes fit (2^31 - 8192), but
+  // not together with the 8200 byte header.
+  Tensor header_too_large(DT_STRING, TensorShape({1}));
+  header_too_large.flat<tstring>()(0) = std::string(kMebibyte - 4, 'x');
+  const std::vector<const Tensor*> header_too_large_refs(kNumRefs,
+                                                         &header_too_large);
+  EXPECT_FALSE(interpreter_wrapper
+                   ->SetStringData(header_too_large_refs, tflite_tensor, idx)
+                   .ok());
+
+  // The rejected calls left the previously set buffer in place and intact.
+  EXPECT_EQ(tflite_tensor->data.raw, buffer_before);
+  EXPECT_EQ(tflite_tensor->bytes, bytes_before);
+  ASSERT_EQ(tflite::GetStringCount(tflite_tensor), 1);
+  auto ref = tflite::GetString(tflite_tensor, 0);
+  EXPECT_EQ(absl::string_view(ref.str, ref.len), "small");
+
+  // The wrapper is still usable afterwards.
+  TF_ASSERT_OK(
+      interpreter_wrapper->SetStringData({&small}, tflite_tensor, idx));
 }
 
 }  // namespace internal

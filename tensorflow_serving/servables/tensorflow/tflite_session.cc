@@ -251,7 +251,7 @@ absl::Status SetInputAndInvokeMiniBatch(
         *fixed_batch_size = interpreter_wrapper->GetBatchSize();
       }
       TF_RETURN_IF_ERROR(interpreter_wrapper->SetStringData(
-          tf_input_tensors, tflite_input_tensor, tflite_input_idx, batch_size));
+          tf_input_tensors, tflite_input_tensor, tflite_input_idx));
     }
   }
   if (interpreter_wrapper->Invoke() != kTfLiteOk) {
