@@ -172,5 +172,3 @@ def tf_serving_workspace():
         recursive_init_submodules = True,
         remote = "https://github.com/boostorg/boost",
     )
-
-    # Kokoro force build 9
