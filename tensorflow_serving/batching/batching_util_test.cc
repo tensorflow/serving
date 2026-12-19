@@ -63,6 +63,23 @@ TEST(BatchingUtilTest, CalculateMaxDimSizes) {
                                    Pair("x1", ElementsAre(20, 101))));
 }
 
+TEST(BatchingUtilTest, CalculateMaxDimSizesWithDifferentRanks) {
+  // Tasks are batched together by tensor name only, so one batch can hold
+  // tensors of different rank under the same name.
+  const std::vector<TensorShape> shapes1{{10, 20}};
+  std::vector<std::pair<std::string, Tensor>> inputs1 =
+      CreateInputsWithTensorShapes(shapes1);
+  const std::vector<TensorShape> shapes2{{20, 50, 15}};
+  std::vector<std::pair<std::string, Tensor>> inputs2 =
+      CreateInputsWithTensorShapes(shapes2);
+  std::vector<std::vector<std::pair<std::string, Tensor>>> batch{inputs1,
+                                                                 inputs2};
+  std::map<std::string, std::vector<int>> max_dim_sizes =
+      CalculateMaxDimSizes(batch);
+  EXPECT_THAT(max_dim_sizes,
+              UnorderedElementsAre(Pair("x0", ElementsAre(20, 50))));
+}
+
 TEST(BatchingUtilTest, AddPadding) {
   const std::vector<int> max_dim_sizes{20, 100, 200};
   const std::vector<DataType> types{
@@ -88,6 +105,26 @@ TEST(BatchingUtilTest, AddPadding) {
     ASSERT_EQ(absl::OkStatus(), padding_status);
     EXPECT_EQ(TensorShape({10, 100, 200}), padded_tensor.shape());
   }
+}
+
+TEST(BatchingUtilTest, AddPaddingTensorWithRankBelowMaxDimSizes) {
+  const std::vector<int> max_dim_sizes{20, 100, 200};
+  const Tensor tensor(DT_FLOAT, {10, 20});
+  Tensor padded_tensor;
+  ASSERT_EQ(absl::InvalidArgumentError(
+                "Tensors with the same name in one batch must have the same "
+                "rank; got rank 2 but max_dim_sizes covers 3 dimensions."),
+            AddPadding(tensor, max_dim_sizes, &padded_tensor));
+}
+
+TEST(BatchingUtilTest, AddPaddingTensorWithRankAboveMaxDimSizes) {
+  const std::vector<int> max_dim_sizes{20, 100};
+  const Tensor tensor(DT_FLOAT, {10, 20, 30});
+  Tensor padded_tensor;
+  ASSERT_EQ(absl::InvalidArgumentError(
+                "Tensors with the same name in one batch must have the same "
+                "rank; got rank 3 but max_dim_sizes covers 2 dimensions."),
+            AddPadding(tensor, max_dim_sizes, &padded_tensor));
 }
 
 TEST(BatchingUtilTest, AddPaddingTensorWithUnsupportedRank) {

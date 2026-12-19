@@ -255,7 +255,13 @@ std::vector<absl::InlinedVector<int, 4>> CalculateMaxDimSizes(
       if (batch_idx == 0) {
         max_dim_sizes.push_back(std::move(dims));
       } else {
-        for (int rank_idx = 0; rank_idx < rank; ++rank_idx) {
+        // The entry was sized from the first task's rank, and tasks in one
+        // batch can carry tensors of different rank at the same position, so
+        // merge only the dimensions the entry covers. AddPadding() rejects the
+        // mismatch.
+        const int merged_rank =
+            std::min(rank, static_cast<int>(max_dim_sizes[tensor_idx].size()));
+        for (int rank_idx = 0; rank_idx < merged_rank; ++rank_idx) {
           int& cur_max_size = max_dim_sizes[tensor_idx][rank_idx];
           cur_max_size = std::max(cur_max_size, dims[rank_idx]);
         }
