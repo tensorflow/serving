@@ -277,6 +277,13 @@ message TfrtSavedModelConfig {
   // If true, the priority aware batch scheduler will cancel tasks whose RPCs
   // have been cancelled or have exceeded their deadline before batch formation.
   bool enable_batching_task_lazy_cancellation = 2036;
+
+  // If true, the latency priority and the admission order of a request are
+  // passed to the priority aware batch scheduler, which orders tasks of the
+  // same criticality by them, evicts lower latency-priority tasks when full,
+  // and picks eviction victims by admission order. If false, they are ignored.
+  // This is only useful when `enable_priority_aware_batch_scheduler` is true.
+  bool enable_latency_priority = 2037;
 }
 
 // Config proto for TfrtSavedModelSourceAdapter.

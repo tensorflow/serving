@@ -128,7 +128,8 @@ void RequestLogger::MaybeStartLoggingStream(
   LogMetadata lm_out = FillLogMetadata(log_metadata_with_config);
   std::weak_ptr<RequestLogger> logger_ref(shared_from_this());
   stream_logger->AddLogCallback(
-      lm_out, [logger_ref = std::move(logger_ref)](const google::protobuf::Message& log) {
+      lm_out, logging_config_,
+      [logger_ref = std::move(logger_ref)](const google::protobuf::Message& log) {
         // The callback refers back to the request logger. If the
         // request logger goes away after creation but before stream
         // ends, we simply skip this sink.

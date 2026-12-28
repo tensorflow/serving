@@ -35,6 +35,7 @@ limitations under the License.
 #include "tensorflow_serving/apis/predict.pb.h"
 #include "tensorflow_serving/config/logging_config.pb.h"
 #include "tensorflow_serving/core/log_collector.h"
+#include "tensorflow_serving/core/stream_logger.h"
 #include "tensorflow_serving/core/test_util/mock_log_collector.h"
 #include "tensorflow_serving/core/test_util/mock_prediction_stream_logger.h"
 #include "tensorflow_serving/core/test_util/mock_request_logger.h"
@@ -236,6 +237,59 @@ TEST_F(RequestLoggerTest, LoggingStreamStampsPerTaskSamplingConfig) {
                       Return(absl::OkStatus())));
   EXPECT_CALL(*collector, CollectMessage(_)).WillOnce(Return(absl::OkStatus()));
   TF_ASSERT_OK(logger->LogMessage());
+}
+
+// A stream logger that records the LoggingConfig passed for each callback.
+class LoggingConfigCapturingStreamLogger
+    : public StreamLogger<PredictRequest, PredictResponse> {
+ public:
+  void LogStreamRequest(PredictRequest request) override {}
+  void LogStreamResponse(PredictResponse response) override {}
+
+  const std::vector<LoggingConfig>& logging_configs() const {
+    return logging_configs_;
+  }
+
+ private:
+  absl::Status CreateLogMessage(
+      const LogMetadata& log_metadata,
+      std::unique_ptr<google::protobuf::Message>* log) override {
+    return errors::Internal("Unexpected call without a logging config.");
+  }
+
+  absl::Status CreateLogMessageForLoggingConfig(
+      const LogMetadata& log_metadata, const LoggingConfig& logging_config,
+      std::unique_ptr<google::protobuf::Message>* log) override {
+    logging_configs_.push_back(logging_config);
+    *log = std::make_unique<google::protobuf::Any>();
+    return absl::OkStatus();
+  }
+
+  std::vector<LoggingConfig> logging_configs_;
+};
+
+TEST_F(RequestLoggerTest, LoggingStreamPassesLoggingConfigToStreamLogger) {
+  LoggingConfig logging_config;
+  logging_config.mutable_sampling_config()->set_sampling_rate(1.0);
+  google::protobuf::StringValue custom_logging_config;
+  custom_logging_config.set_value("custom");
+  logging_config.mutable_custom_logging_config()->PackFrom(
+      custom_logging_config);
+  auto* collector = new NiceMock<MockLogCollector>();
+  auto request_logger = std::shared_ptr<NiceMock<MockRequestLogger>>(
+      new NiceMock<MockRequestLogger>(logging_config, model_tags_, collector));
+  ON_CALL(*request_logger, FillLogMetadata(_))
+      .WillByDefault([](const LogMetadata& lm) { return lm; });
+
+  LoggingConfigCapturingStreamLogger logger;
+  request_logger->MaybeStartLoggingStream<PredictRequest, PredictResponse>(
+      LogMetadata(), [&logger]() { return &logger; });
+
+  EXPECT_CALL(*collector, CollectMessage(_)).WillOnce(Return(absl::OkStatus()));
+  TF_ASSERT_OK(logger.LogMessage());
+  ASSERT_EQ(logger.logging_configs().size(), 1);
+  EXPECT_THAT(logger.logging_configs()[0],
+              test_util::EqualsProto(request_logger->logging_config()));
 }
 
 class PerTaskSamplingTest : public ::testing::Test {

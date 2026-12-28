@@ -17,8 +17,11 @@ limitations under the License.
 
 #include <gtest/gtest.h>
 #include "absl/memory/memory.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/str_split.h"
+#include "absl/strings/string_view.h"
 #include "tensorflow/core/lib/monitoring/counter.h"
 #include "tensorflow/core/lib/monitoring/gauge.h"
 #include "tensorflow/core/lib/monitoring/sampler.h"
@@ -103,6 +106,56 @@ TEST(PrometheusExporterTest, SanitizeLabelValue) {
   string expected_result =
       absl::StrJoin({"# TYPE :test:path:total counter",
                      ":test:path:total{name=\"\\\"abc\\\\\\\"\"} 2"},
+                    "\n");
+  absl::StrAppend(&expected_result, "\n");
+  EXPECT_PRED_FORMAT2(testing::IsSubstring, expected_result, http_page);
+}
+
+// Regression test: label values containing a raw LF (newline) must be escaped
+// as \n, not emitted verbatim, to prevent Prometheus text-format injection.
+TEST(PrometheusExporterTest, SanitizeLabelValueEscapesNewline) {
+  auto exporter = absl::make_unique<PrometheusExporter>();
+  auto counter = absl::WrapUnique(
+      monitoring::Counter<1>::New("/test/path/total", "A counter.", "name"));
+  // label value: "pwn\nfake_metric{} 1e9\n# " (simulates injection attempt)
+  counter->GetCell("pwn\nfake_metric{} 1e9\n# ")->IncrementBy(1);
+
+  string http_page;
+  Status status = exporter->GeneratePage(&http_page);
+
+  // A raw LF followed by the payload at column 0 is the injection vector.
+  // After the fix, the LF is escaped to "\n", so the payload never starts a
+  // new line.  Verify by checking that the page contains no line that starts
+  // with "fake_metric".
+  for (absl::string_view line : absl::StrSplit(http_page, '\n')) {
+    EXPECT_FALSE(absl::StartsWith(line, "fake_metric"))
+        << "Injected payload appeared at start of a Prometheus line: " << line;
+  }
+  // The escaped form should appear instead.
+  string expected_result =
+      absl::StrJoin({"# TYPE :test:path:total counter",
+                     ":test:path:total{name=\"pwn\\nfake_metric{} 1e9\\n# \"}"
+                     " 1"},
+                    "\n");
+  absl::StrAppend(&expected_result, "\n");
+  EXPECT_PRED_FORMAT2(testing::IsSubstring, expected_result, http_page);
+}
+
+// The Prometheus text exposition format only defines the escape sequences \\,
+// \" and \n for label values. Strict parsers reject a page containing any other
+// escape sequence (e.g. \r or \t), so CR and TAB must be emitted as-is.
+TEST(PrometheusExporterTest, SanitizeLabelValueDoesNotEscapeCrOrTab) {
+  auto exporter = absl::make_unique<PrometheusExporter>();
+  auto counter = absl::WrapUnique(
+      monitoring::Counter<1>::New("/test/path/total", "A counter.", "name"));
+  counter->GetCell("a\rb\tc")->IncrementBy(1);
+
+  string http_page;
+  Status status = exporter->GeneratePage(&http_page);
+
+  string expected_result =
+      absl::StrJoin({"# TYPE :test:path:total counter",
+                     ":test:path:total{name=\"a\rb\tc\"} 1"},
                     "\n");
   absl::StrAppend(&expected_result, "\n");
   EXPECT_PRED_FORMAT2(testing::IsSubstring, expected_result, http_page);

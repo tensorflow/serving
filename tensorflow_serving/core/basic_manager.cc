@@ -36,6 +36,7 @@ limitations under the License.
 #include "tensorflow_serving/core/servable_state.h"
 #include "tensorflow_serving/core/source.h"
 #include "tensorflow_serving/resources/resource_tracker.h"
+#include "tensorflow_serving/util/any_ptr.h"
 #include "tensorflow_serving/util/event_bus.h"
 #include "tensorflow_serving/util/hash.h"
 #include "tensorflow_serving/util/inline_executor.h"
@@ -58,6 +59,35 @@ std::unique_ptr<Executor> CreateExecutor(Env* const env,
   }
   return executor;
 }
+
+// UntypedServableHandle backed by a per-harness sharded active-handle refcount
+// rather than pinning the entire ServingMap HandlesMap snapshot. This allows
+// ServingMap::Update() to swap in new snapshots without blocking on unrelated
+// active handles, while ExecuteUnload() and UnloadAllServables() wait only for
+// handles belonging to the specific harness being unloaded.
+//
+// Holds a non-owning pointer to 'harness' to avoid shared_ptr atomic refcount
+// contention on the serving hot path; the harness is guaranteed to outlive
+// every live handle because both ExecuteUnload() and UnloadAllServables() drain
+// in-flight lookups via UpdateServingMap() and call WaitForNoActiveHandles()
+// before unloading or destroying the harness.
+class HarnessServableHandle final : public UntypedServableHandle {
+ public:
+  explicit HarnessServableHandle(const LoaderHarness* harness)
+      : id_(harness->id()), handle_guard_(harness->AcquireHandle()) {}
+
+  ~HarnessServableHandle() override = default;
+
+  AnyPtr servable() override {
+    return handle_guard_.harness()->loader()->servable();
+  }
+
+  const ServableId& id() const override { return id_; }
+
+ private:
+  const ServableId id_;
+  LoaderHarness::ActiveHandleGuard handle_guard_;
+};
 
 }  // namespace
 
@@ -140,13 +170,12 @@ absl::Status BasicManager::ServingMap::GetUntypedServableHandle(
                                             request.DebugString()));
   }
 
-  const LoaderHarness& harness = *found_it->second;
-  // We use the aliasing constructor of shared_ptr here. So even though we are
-  // returning a shared_ptr to servable, the ref-counting is happening on the
-  // handles_map. This delays the map destruction till the last handle from the
-  // previous map is freed, when we are doing handles_map updates.
-  untyped_handle->reset(new SharedPtrHandle(
-      harness.id(), std::shared_ptr<Loader>(handles_map, harness.loader())));
+  // Acquire the per-harness handle refcount before 'handles_map' goes out of
+  // scope. Because ServingMap::Update() waits for all in-flight 'handles_map'
+  // readers to finish, any reader observing this harness in an old map is
+  // guaranteed to increment its refcount before ExecuteUnload() calls
+  // WaitForNoActiveHandles().
+  untyped_handle->reset(new HarnessServableHandle(found_it->second.get()));
   return absl::OkStatus();
 }
 
@@ -161,11 +190,9 @@ BasicManager::ServingMap::GetAvailableUntypedServableHandles() const {
     if (!request.version) {
       continue;
     }
-    const LoaderHarness& harness = *handle.second;
-    result.emplace(harness.id(),
-                   std::unique_ptr<UntypedServableHandle>(new SharedPtrHandle(
-                       harness.id(), std::shared_ptr<Loader>(
-                                         handles_map, harness.loader()))));
+    const std::shared_ptr<const LoaderHarness>& harness = handle.second;
+    result.emplace(harness->id(),
+                   std::make_unique<HarnessServableHandle>(harness.get()));
   }
   return result;
 }
@@ -223,8 +250,8 @@ void BasicManager::ServingMap::Update(const ManagedMap& managed_map) {
     prev_iter = iter;
   }
 
-  // This blocks until the last handle given out by the old handles map is
-  // freed.
+  // This waits only for in-flight ServingMap lookups on the old handles map to
+  // finish, not for long-lived ServableHandles.
   handles_map_.Update(std::move(new_handles_map));
 }
 
@@ -290,6 +317,8 @@ BasicManager::~BasicManager() {
 absl::Status BasicManager::UnloadAllServables() {
   LOG(INFO) << "Unload all remaining servables in the manager.";
   absl::Status status = absl::OkStatus();
+  std::vector<LoaderHarness*> quiescing_harnesses;
+  std::vector<LoaderHarness*> quiesced_harnesses;
   {
     mutex_lock l(mu_);
     for (auto it = managed_map_.begin(); it != managed_map_.end(); ++it) {
@@ -297,17 +326,31 @@ absl::Status BasicManager::UnloadAllServables() {
       if (harness->state() == LoaderHarness::State::kReady) {
         status.Update(harness->UnloadRequested());
         status.Update(harness->StartQuiescing());
-        status.Update(harness->DoneQuiescing());
-        status.Update(harness->Unload());
-      }
-      if (harness->state() == LoaderHarness::State::kQuiescing) {
-        status.Update(harness->DoneQuiescing());
-        status.Update(harness->Unload());
-      }
-      if (harness->state() == LoaderHarness::State::kQuiesced) {
-        status.Update(harness->Unload());
+        quiescing_harnesses.push_back(harness);
+      } else if (harness->state() == LoaderHarness::State::kQuiescing) {
+        quiescing_harnesses.push_back(harness);
+      } else if (harness->state() == LoaderHarness::State::kQuiesced) {
+        quiesced_harnesses.push_back(harness);
       }
     }
+    if (!quiescing_harnesses.empty()) {
+      // Remove all quiescing harnesses from the serving map and wait for
+      // in-flight lookups on the previous map to finish before waiting on
+      // active handles.
+      UpdateServingMap();
+    }
+  }
+
+  // Wait outside mu_ for all active ServableHandles to be released before
+  // calling DoneQuiescing() and Unload(), ensuring every LoaderHarness outlives
+  // all HarnessServableHandles referencing it.
+  for (LoaderHarness* const harness : quiescing_harnesses) {
+    harness->WaitForNoActiveHandles();
+    status.Update(harness->DoneQuiescing());
+    status.Update(harness->Unload());
+  }
+  for (LoaderHarness* const harness : quiesced_harnesses) {
+    status.Update(harness->Unload());
   }
 
   return status;
@@ -329,8 +372,8 @@ BasicManager::GetAvailableUntypedServableHandles() const {
 }
 
 void BasicManager::UpdateServingMap() {
-  // This blocks until the last handle given out by the old serving map is
-  // freed.
+  // Swaps in the new serving map and waits for in-flight lookups on the old
+  // map to finish. Does not block on active ServableHandles.
   serving_map_.Update(managed_map_);
 }
 
@@ -564,8 +607,12 @@ absl::Status BasicManager::ExecuteUnload(LoaderHarness* harness) {
     PublishOnEventBus({id, ServableState::ManagerState::kUnloading,
                        harness->status(), model_type});
     UpdateServingMap();
-    TF_RETURN_IF_ERROR(harness->DoneQuiescing());
   }
+
+  // Wait outside mu_ for all active ServableHandles for this specific harness
+  // to be released so unrelated loads/unloads are not blocked.
+  harness->WaitForNoActiveHandles();
+  TF_RETURN_IF_ERROR(harness->DoneQuiescing());
 
   // We don't hold the lock while calling Unload() as it may block.
   TF_RETURN_IF_ERROR(harness->Unload());

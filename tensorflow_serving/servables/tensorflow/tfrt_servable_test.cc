@@ -15,7 +15,9 @@ limitations under the License.
 
 #include "tensorflow_serving/servables/tensorflow/tfrt_servable.h"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,6 +58,7 @@ limitations under the License.
 #include "tensorflow_serving/servables/tensorflow/test_util/mock_tfrt_saved_model.h"
 #include "tensorflow_serving/servables/tensorflow/tfrt_saved_model_source_adapter.pb.h"
 #include "tensorflow_serving/test_util/test_util.h"
+#include "tensorflow_serving/util/oss_or_google.h"
 
 namespace tensorflow {
 namespace serving {
@@ -65,6 +68,11 @@ using ::testing::_;
 using ::testing::HasSubstr;
 using ::testing::Return;
 using ::testing::ReturnRef;
+#ifdef TENSORFLOW_SERVING_GOOGLE
+using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::Pair;
+#endif
 
 constexpr char kTestModelName[] = "test_model";
 constexpr int kTestModelVersion = 123;
@@ -373,6 +381,84 @@ TEST_F(TfrtSavedModelServableTest,
   TF_ASSERT_OK(responses[1].status());
   EXPECT_FLOAT_EQ(responses[1]->outputs().at("y").float_val(0), 20.0f);
 }
+
+#ifdef TENSORFLOW_SERVING_GOOGLE
+// Returns the latency priority and admission order of each run of the saved
+// model of a servable with the given config, for these predictions: one
+// without them, then ones with the latency priority 1 and the admission orders
+// 0, which stands for none, 7 and -7.
+std::vector<std::pair<int32_t, std::optional<int64_t>>> PredictWithPriorities(
+    const TfrtSavedModelConfig& config, const PredictRequest& request) {
+  auto mock_saved_model =
+      std::make_unique<::testing::NiceMock<test_util::MockSavedModel>>();
+
+  MetaGraphDef meta_graph_def;
+  SignatureDef& sig_def =
+      (*meta_graph_def.mutable_signature_def())[kDefaultServingSignatureDefKey];
+  (*sig_def.mutable_inputs())["x"].set_name("x:0");
+  (*sig_def.mutable_outputs())["y"].set_name("y:0");
+  ON_CALL(*mock_saved_model, GetMetaGraphDef())
+      .WillByDefault(ReturnRef(meta_graph_def));
+
+  tfrt_stub::internal::Signature internal_sig;
+  internal_sig.input_names = {"x"};
+  internal_sig.input_specs = {tfrt_stub::TensorSpec(tensorflow::DT_FLOAT)};
+  internal_sig.output_names = {"y"};
+  internal_sig.output_specs = {tfrt_stub::TensorSpec(tensorflow::DT_FLOAT)};
+  tfrt_stub::FunctionMetadata func_metadata(&internal_sig);
+  EXPECT_CALL(*mock_saved_model,
+              GetFunctionMetadata(kDefaultServingSignatureDefKey))
+      .WillRepeatedly(Return(func_metadata));
+
+  // The latency priority and admission order of each run of the saved model.
+  std::vector<std::pair<int32_t, std::optional<int64_t>>> priorities;
+  EXPECT_CALL(*mock_saved_model, Run(_, kDefaultServingSignatureDefKey, _, _))
+      .WillRepeatedly([&](const tfrt_stub::SavedModel::RunOptions& options,
+                          absl::string_view func_name,
+                          absl::Span<const Tensor> inputs,
+                          std::vector<Tensor>* outputs) {
+        priorities.emplace_back(options.latency_priority,
+                                options.admission_order);
+        outputs->push_back(inputs[0]);
+        return absl::OkStatus();
+      });
+
+  SavedModelConfig model_config;
+  TfrtSavedModelServable servable(kTestModelName, kTestModelVersion, config,
+                                  model_config, std::move(mock_saved_model),
+                                  /*thread_pool_factory=*/nullptr);
+  PredictResponse response;
+
+  Servable::RunOptions run_options;
+  TF_EXPECT_OK(servable.Predict(run_options, request, &response));
+
+  run_options.latency_priority = 1;
+  for (const int64_t admission_order : {0, 7, -7}) {
+    run_options.admission_order = admission_order;
+    TF_EXPECT_OK(servable.Predict(run_options, request, &response));
+  }
+  return priorities;
+}
+
+TEST_F(TfrtSavedModelServableTest,
+       PredictForwardsLatencyPriorityAndAdmissionOrder) {
+  TfrtSavedModelConfig config;
+  config.set_enable_latency_priority(true);
+
+  // An admission order other than 0, which stands for none, is forwarded.
+  EXPECT_THAT(PredictWithPriorities(config, CreateRequest(2.0f)),
+              ElementsAre(Pair(0, Eq(std::nullopt)), Pair(1, Eq(std::nullopt)),
+                          Pair(1, Eq(7)), Pair(1, Eq(-7))));
+}
+
+TEST_F(TfrtSavedModelServableTest,
+       PredictIgnoresLatencyPriorityAndAdmissionOrderByDefault) {
+  EXPECT_THAT(
+      PredictWithPriorities(TfrtSavedModelConfig(), CreateRequest(2.0f)),
+      ElementsAre(Pair(0, Eq(std::nullopt)), Pair(0, Eq(std::nullopt)),
+                  Pair(0, Eq(std::nullopt)), Pair(0, Eq(std::nullopt))));
+}
+#endif  // TENSORFLOW_SERVING_GOOGLE
 
 }  // namespace
 }  // namespace serving

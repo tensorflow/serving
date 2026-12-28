@@ -379,7 +379,8 @@ TEST_F(EvHTTPRequestTest, GzipExceedingLimit) {
     int64_t num_bytes;
     auto request_body = request->ReadRequestBytes(&num_bytes);
 
-    std::string body_str(request_body.get(), static_cast<size_t>(num_bytes));
+    [[maybe_unused]] std::string body_str(request_body.get(),
+                                          static_cast<size_t>(num_bytes));
     EXPECT_TRUE(request_body == nullptr);
     EXPECT_EQ(0, num_bytes);
 

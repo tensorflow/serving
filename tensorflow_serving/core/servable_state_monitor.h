@@ -19,6 +19,7 @@ limitations under the License.
 #include <deque>
 #include <functional>
 #include <map>
+#include <string>
 
 #include "absl/time/time.h"
 #include "absl/types/optional.h"
@@ -76,6 +77,13 @@ class ServableStateMonitor {
     /// Upper bound for the number of events captured in the bounded log. If set
     /// to 0, logging is disabled.
     uint64_t max_count_log_events = 0;
+
+    /// Upper bound on the number of unloaded (kEnd) servable version entries
+    /// retained in `states_`. When exceeded, the oldest unloaded entries are
+    /// evicted, and any servable name whose version map becomes empty is erased
+    /// from `states_`. If set to 0 (the default), unloaded entries are retained
+    /// indefinitely.
+    uint64_t max_unloaded_servables = 0;
   };
   // END_SKIP_DOXYGEN
 
@@ -94,6 +102,11 @@ class ServableStateMonitor {
   /// servable is not being tracked.
   absl::optional<ServableStateAndTime> GetStateAndTime(
       const ServableId& servable_id) const TF_LOCKS_EXCLUDED(mu_);
+
+  /// Returns true if any version of the given servable name has ever been
+  /// observed by this monitor (including unloaded or errored servables).
+  bool HasServable(const std::string& servable_name) const
+      TF_LOCKS_EXCLUDED(mu_);
 
   /// Returns the current states of all tracked versions of the given servable,
   /// if any.
@@ -214,6 +227,11 @@ class ServableStateMonitor {
   virtual void PreHandleEvent(
       const EventBus<ServableState>::EventAndTime& state_and_time);
 
+  // Evicts the oldest unloaded (kEnd) servable entries from `states_` until at
+  // most `options_.max_unloaded_servables` remain. Erases any servable name
+  // whose version map becomes empty.
+  void EvictOldestUnloadedServables() TF_EXCLUSIVE_LOCKS_REQUIRED(mu_);
+
   // Handles a bus event.
   void HandleEvent(const EventBus<ServableState>::EventAndTime& event_and_time)
       TF_LOCKS_EXCLUDED(mu_, notify_mu_);
@@ -225,8 +243,13 @@ class ServableStateMonitor {
   mutable mutex mu_;
 
   // The current state of each servable version that has appeared on the bus.
-  // (Entries are never removed, even when they enter state kEnd.)
+  // Entries are retained indefinitely unless `options_.max_unloaded_servables`
+  // is non-zero or `ForgetUnloadedServableStates()` is called.
   ServableMap states_ TF_GUARDED_BY(mu_);
+
+  // FIFO queue of unloaded (kEnd) servable versions currently present in
+  // `states_`. Populated only when `options_.max_unloaded_servables > 0`.
+  std::deque<ServableId> unloaded_servables_ TF_GUARDED_BY(mu_);
 
   // The current state of each servable version that has not transitioned to
   // state ServableState::ManagerState::kEnd.

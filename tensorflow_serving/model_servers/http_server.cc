@@ -21,6 +21,7 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
@@ -29,6 +30,7 @@ limitations under the License.
 #include "tensorflow/core/platform/logging.h"
 #include "tensorflow_serving/model_servers/http_rest_api_handler.h"
 #include "tensorflow_serving/model_servers/http_rest_api_util.h"
+#include "tensorflow_serving/model_servers/metric_util.h"
 #include "tensorflow_serving/model_servers/server_core.h"
 #include "tensorflow_serving/model_servers/server_init.h"
 #include "tensorflow_serving/servables/tensorflow/util.h"
@@ -198,7 +200,8 @@ class RestApiRequestDispatcher {
       VLOG(1) << "Error Processing HTTP/REST request: " << req->http_method()
               << " " << req->uri_path() << " Error: " << status.ToString();
     }
-    RecordModelRequestCount(model_name, status);
+    RecordModelRequestCount(GetMetricModelName(*core_, model_name, status),
+                            status);
     req->ReplyWithStatus(http_status);
   }
 

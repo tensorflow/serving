@@ -1742,6 +1742,408 @@ TEST(EstimateResourcesRetriedTest, NonRetriableError) {
   EXPECT_EQ(final_state->health.message(), "Non-retriable error.");
 }
 
+// Holding a ServableHandle for servable A must not block loading servable B.
+TEST_P(BasicManagerTest, ActiveHandleDoesNotBlockUnrelatedLoad) {
+  ServableHandle<int64_t> handle_a;
+  TF_ASSERT_OK(basic_manager_->GetServableHandle(
+      ServableRequest::Specific(kServableName, 1), &handle_a));
+  ASSERT_EQ(1, *handle_a);
+
+  const ServableId id_b = {kServableName3, 1};
+  TF_ASSERT_OK(basic_manager_->ManageServable(CreateServable(id_b)));
+  absl::Notification load_done;
+  basic_manager_->LoadServable(id_b, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    load_done.Notify();
+  });
+  load_done.WaitForNotification();
+  WaitUntilServableManagerStateIsOneOf(
+      servable_state_monitor_, id_b, {ServableState::ManagerState::kAvailable});
+
+  ServableHandle<int64_t> handle_b;
+  TF_ASSERT_OK(basic_manager_->GetServableHandle(ServableRequest::FromId(id_b),
+                                                 &handle_b));
+  EXPECT_EQ(1, *handle_b);
+  EXPECT_EQ(1, *handle_a);
+}
+
+// Holding a ServableHandle for servable A must not block unloading unrelated
+// servable B.
+TEST_P(BasicManagerTest, ActiveHandleDoesNotBlockUnrelatedUnload) {
+  ServableHandle<int64_t> handle_a;
+  TF_ASSERT_OK(basic_manager_->GetServableHandle(
+      ServableRequest::Specific(kServableName, 1), &handle_a));
+  ASSERT_EQ(1, *handle_a);
+
+  const ServableId id_b = {kServableName2, 1};
+  absl::Notification unload_done;
+  basic_manager_->UnloadServable(id_b, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    unload_done.Notify();
+  });
+  unload_done.WaitForNotification();
+  WaitUntilServableManagerStateIsOneOf(servable_state_monitor_, id_b,
+                                       {ServableState::ManagerState::kEnd});
+
+  ServableHandle<int64_t> handle_b;
+  EXPECT_EQ(error::NOT_FOUND,
+            basic_manager_
+                ->GetServableHandle(ServableRequest::FromId(id_b), &handle_b)
+                .code());
+  EXPECT_EQ(1, *handle_a);
+}
+
+// Holding a ServableHandle for servable A must block Unload() of servable A
+// until the handle is released, without holding BasicManager::mu_ or blocking
+// loads/unloads of unrelated servables.
+TEST(BasicManagerHandleQuiescingTest,
+     ActiveHandleBlocksOwnUnloadWithoutBlockingOthers) {
+  std::shared_ptr<EventBus<ServableState>> servable_event_bus =
+      EventBus<ServableState>::CreateEventBus();
+  ServableStateMonitor servable_state_monitor(servable_event_bus.get());
+
+  BasicManager::Options options;
+  options.servable_event_bus = servable_event_bus.get();
+  options.num_load_threads = 2;
+  options.num_unload_threads = 2;
+  std::unique_ptr<BasicManager> manager;
+  TF_ASSERT_OK(BasicManager::Create(std::move(options), &manager));
+
+  const ServableId id_a = {kServableName, 1};
+  int64_t servable_a_value = 42;
+  absl::Notification unload_a_called;
+  auto* loader_a = new NiceMock<test_util::MockLoader>;
+  ON_CALL(*loader_a, servable())
+      .WillByDefault(Return(AnyPtr(&servable_a_value)));
+  ON_CALL(*loader_a, EstimateResources(_))
+      .WillByDefault(Return(absl::OkStatus()));
+  ON_CALL(*loader_a, LoadWithMetadata(_))
+      .WillByDefault(Return(absl::OkStatus()));
+  EXPECT_CALL(*loader_a, Unload()).WillOnce([&]() {
+    unload_a_called.Notify();
+  });
+
+  TF_ASSERT_OK(manager->ManageServable(
+      CreateServableData(id_a, std::unique_ptr<Loader>(loader_a))));
+  absl::Notification load_a_done;
+  manager->LoadServable(id_a, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    load_a_done.Notify();
+  });
+  load_a_done.WaitForNotification();
+
+  const ServableId id_b = {kServableName2, 1};
+  TF_ASSERT_OK(manager->ManageServable(CreateServable(id_b)));
+  absl::Notification load_b_done;
+  manager->LoadServable(id_b, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    load_b_done.Notify();
+  });
+  load_b_done.WaitForNotification();
+
+  // Acquire and hold a handle to servable A.
+  ServableHandle<int64_t> handle_a;
+  TF_ASSERT_OK(
+      manager->GetServableHandle(ServableRequest::FromId(id_a), &handle_a));
+  ASSERT_EQ(42, *handle_a);
+
+  // Start unloading servable A; it must remove A from the serving map and wait
+  // for handle_a without calling Loader::Unload().
+  absl::Notification unload_a_done;
+  manager->UnloadServable(id_a, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    unload_a_done.Notify();
+  });
+  WaitUntilServableManagerStateIsOneOf(
+      servable_state_monitor, id_a, {ServableState::ManagerState::kUnloading});
+
+  // Unload servable B and load servable C while A's unload is waiting on
+  // handle_a. Both must complete promptly without blocking on mu_.
+  absl::Notification unload_b_done;
+  manager->UnloadServable(id_b, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    unload_b_done.Notify();
+  });
+  unload_b_done.WaitForNotification();
+
+  const ServableId id_c = {kServableName3, 1};
+  TF_ASSERT_OK(manager->ManageServable(CreateServable(id_c)));
+  absl::Notification load_c_done;
+  manager->LoadServable(id_c, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    load_c_done.Notify();
+  });
+  load_c_done.WaitForNotification();
+
+  ServableHandle<int64_t> handle_c;
+  TF_ASSERT_OK(
+      manager->GetServableHandle(ServableRequest::FromId(id_c), &handle_c));
+  EXPECT_EQ(1, *handle_c);
+
+  // Servable A must no longer be in the serving map, and Loader::Unload() must
+  // not have been called yet while handle_a is still alive.
+  ServableHandle<int64_t> handle_a_again;
+  EXPECT_EQ(
+      error::NOT_FOUND,
+      manager->GetServableHandle(ServableRequest::FromId(id_a), &handle_a_again)
+          .code());
+  EXPECT_FALSE(unload_a_called.HasBeenNotified());
+  EXPECT_EQ(42, *handle_a);
+
+  // Releasing handle_a allows Loader::Unload() and UnloadServable() to finish.
+  handle_a = ServableHandle<int64_t>();
+  unload_a_called.WaitForNotification();
+  unload_a_done.WaitForNotification();
+}
+
+// Loader that mutates its non-atomic servable payload in Unload() so TSAN
+// detects any use-after-unload race with live ServableHandles.
+class TsanCheckLoader : public Loader {
+ public:
+  explicit TsanCheckLoader(int64_t value) : value_(value) {}
+  absl::Status EstimateResources(ResourceAllocation* estimate) const override {
+    estimate->Clear();
+    return absl::OkStatus();
+  }
+  absl::Status Load() override { return absl::OkStatus(); }
+  void Unload() override { value_ = -1; }
+  AnyPtr servable() override { return AnyPtr(&value_); }
+
+ private:
+  int64_t value_;
+};
+
+// Stress test with concurrent readers acquiring/releasing ServableHandles while
+// writers load and unload servables and a long-lived handle stays pinned.
+TEST(BasicManagerHandleQuiescingTest, ConcurrentHandlesAndLoadsUnloads) {
+  BasicManager::Options options;
+  options.num_load_threads = 4;
+  options.num_unload_threads = 4;
+  std::unique_ptr<BasicManager> manager;
+  TF_ASSERT_OK(BasicManager::Create(std::move(options), &manager));
+
+  // Keep a long-lived handle to a pinned servable open for the entire test.
+  const ServableId pinned_id = {"pinned", 1};
+  TF_ASSERT_OK(manager->ManageServable(CreateServableData(
+      pinned_id, std::unique_ptr<Loader>(new TsanCheckLoader(999)))));
+  absl::Notification pinned_loaded;
+  manager->LoadServable(pinned_id, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    pinned_loaded.Notify();
+  });
+  pinned_loaded.WaitForNotification();
+  ServableHandle<int64_t> pinned_handle;
+  TF_ASSERT_OK(manager->GetServableHandle(ServableRequest::FromId(pinned_id),
+                                          &pinned_handle));
+  ASSERT_EQ(999, *pinned_handle);
+
+  constexpr int kNumStreams = 3;
+  constexpr int kVersionsPerStream = 20;
+  constexpr int kNumReaderThreads = 4;
+  std::atomic<bool> stop_readers{false};
+
+  std::vector<std::unique_ptr<Thread>> reader_threads;
+  reader_threads.reserve(kNumReaderThreads);
+  for (int t = 0; t < kNumReaderThreads; ++t) {
+    reader_threads.emplace_back(
+        Env::Default()->StartThread({}, "Reader", [&, t]() {
+          int iter = 0;
+          while (!stop_readers.load(std::memory_order_acquire)) {
+            const std::string name =
+                absl::StrCat("stream_", (t + iter) % kNumStreams);
+            ServableHandle<int64_t> handle;
+            if (manager
+                    ->GetServableHandle(ServableRequest::Latest(name), &handle)
+                    .ok()) {
+              // Reading non-atomic *handle races under TSAN if Unload() runs
+              // before handle is destroyed.
+              EXPECT_GE(*handle, 0);
+            }
+            if (iter % 10 == 0) {
+              auto all_handles =
+                  manager->GetAvailableServableHandles<int64_t>();
+              for (const auto& entry : all_handles) {
+                EXPECT_GE(*entry.second, 0);
+              }
+            }
+            ++iter;
+          }
+        }));
+  }
+
+  std::vector<std::unique_ptr<Thread>> writer_threads;
+  writer_threads.reserve(kNumStreams);
+  for (int s = 0; s < kNumStreams; ++s) {
+    writer_threads.emplace_back(
+        Env::Default()->StartThread({}, "Writer", [&, s]() {
+          const std::string name = absl::StrCat("stream_", s);
+          for (int v = 1; v <= kVersionsPerStream; ++v) {
+            const ServableId id = {name, v};
+            TF_ASSERT_OK(manager->ManageServable(CreateServableData(
+                id, std::unique_ptr<Loader>(new TsanCheckLoader(v)))));
+            absl::Notification loaded;
+            manager->LoadServable(id, [&](const absl::Status& status) {
+              TF_EXPECT_OK(status);
+              loaded.Notify();
+            });
+            loaded.WaitForNotification();
+
+            if (v > 1) {
+              const ServableId prev_id = {name, v - 1};
+              absl::Notification unloaded;
+              manager->UnloadServable(prev_id, [&](const absl::Status& status) {
+                TF_EXPECT_OK(status);
+                unloaded.Notify();
+              });
+              unloaded.WaitForNotification();
+              TF_ASSERT_OK(manager->StopManagingServable(prev_id));
+            }
+          }
+        }));
+  }
+
+  writer_threads.clear();
+  stop_readers.store(true, std::memory_order_release);
+  reader_threads.clear();
+
+  EXPECT_EQ(999, *pinned_handle);
+}
+
+// Destroying BasicManager (via UnloadAllServables()) must wait for all live
+// ServableHandles on other threads to be released before calling
+// Loader::Unload() and destroying the LoaderHarness.
+TEST(BasicManagerHandleQuiescingTest, DestructorWaitsForActiveHandles) {
+  BasicManager::Options options;
+  options.num_load_threads = 2;
+  options.num_unload_threads = 2;
+  std::unique_ptr<BasicManager> manager;
+  TF_ASSERT_OK(BasicManager::Create(std::move(options), &manager));
+
+  const ServableId id = {kServableName, 1};
+  int64_t servable_value = 77;
+  absl::Notification unload_called;
+  auto* loader = new NiceMock<test_util::MockLoader>;
+  ON_CALL(*loader, servable()).WillByDefault(Return(AnyPtr(&servable_value)));
+  ON_CALL(*loader, EstimateResources(_))
+      .WillByDefault(Return(absl::OkStatus()));
+  ON_CALL(*loader, LoadWithMetadata(_)).WillByDefault(Return(absl::OkStatus()));
+  EXPECT_CALL(*loader, Unload()).WillOnce([&]() {
+    // Mutate servable_value in Unload() so TSAN flags any read-after-unload.
+    servable_value = -1;
+    unload_called.Notify();
+  });
+
+  TF_ASSERT_OK(manager->ManageServable(
+      CreateServableData(id, std::unique_ptr<Loader>(loader))));
+  absl::Notification load_done;
+  manager->LoadServable(id, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    load_done.Notify();
+  });
+  load_done.WaitForNotification();
+
+  // Acquire handles on multiple threads to exercise multiple stripes, then
+  // destroy the manager on a separate thread while handles are still held.
+  constexpr int kNumHolderThreads = 8;
+  absl::Notification release_handles;
+  std::atomic<int> holders_ready{0};
+  absl::Notification all_holders_ready;
+  std::vector<std::unique_ptr<Thread>> holder_threads;
+  holder_threads.reserve(kNumHolderThreads);
+  for (int t = 0; t < kNumHolderThreads; ++t) {
+    holder_threads.emplace_back(
+        Env::Default()->StartThread({}, "HandleHolder", [&]() {
+          ServableHandle<int64_t> handle;
+          TF_ASSERT_OK(
+              manager->GetServableHandle(ServableRequest::FromId(id), &handle));
+          EXPECT_EQ(77, *handle);
+          if (holders_ready.fetch_add(1, std::memory_order_acq_rel) + 1 ==
+              kNumHolderThreads) {
+            all_holders_ready.Notify();
+          }
+          release_handles.WaitForNotification();
+          // Must still be valid and unmutated until all handles are released.
+          EXPECT_EQ(77, *handle);
+        }));
+  }
+  all_holders_ready.WaitForNotification();
+
+  absl::Notification destructor_started;
+  absl::Notification destructor_done;
+  std::unique_ptr<Thread> destructor_thread(
+      Env::Default()->StartThread({}, "DestroyManager", [&]() {
+        destructor_started.Notify();
+        manager.reset();
+        destructor_done.Notify();
+      }));
+  destructor_started.WaitForNotification();
+
+  // Give ~BasicManager() a brief moment to enter WaitForNoActiveHandles(), and
+  // confirm Loader::Unload() has not fired while handles are held.
+  Env::Default()->SleepForMicroseconds(50 * 1000);
+  EXPECT_FALSE(unload_called.HasBeenNotified());
+  EXPECT_FALSE(destructor_done.HasBeenNotified());
+
+  release_handles.Notify();
+  holder_threads.clear();
+  unload_called.WaitForNotification();
+  destructor_done.WaitForNotification();
+}
+
+// Acquiring a ServableHandle on one thread and releasing it on a different
+// thread must decrement the original stripe and unblock UnloadServable().
+TEST(BasicManagerHandleQuiescingTest, CrossThreadHandleAcquireAndRelease) {
+  BasicManager::Options options;
+  options.num_load_threads = 2;
+  options.num_unload_threads = 2;
+  std::unique_ptr<BasicManager> manager;
+  TF_ASSERT_OK(BasicManager::Create(std::move(options), &manager));
+
+  const ServableId id = {kServableName, 1};
+  TF_ASSERT_OK(manager->ManageServable(CreateServableData(
+      id, std::unique_ptr<Loader>(new TsanCheckLoader(123)))));
+  absl::Notification load_done;
+  manager->LoadServable(id, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    load_done.Notify();
+  });
+  load_done.WaitForNotification();
+
+  constexpr int kNumHandles = 16;
+  std::vector<ServableHandle<int64_t>> handles(kNumHandles);
+  std::vector<std::unique_ptr<Thread>> acquirers;
+  acquirers.reserve(kNumHandles);
+  for (int i = 0; i < kNumHandles; ++i) {
+    acquirers.emplace_back(
+        Env::Default()->StartThread({}, "Acquirer", [&, i]() {
+          TF_ASSERT_OK(manager->GetServableHandle(ServableRequest::FromId(id),
+                                                  &handles[i]));
+          EXPECT_EQ(123, *handles[i]);
+        }));
+  }
+  acquirers.clear();
+
+  absl::Notification unload_done;
+  manager->UnloadServable(id, [&](const absl::Status& status) {
+    TF_EXPECT_OK(status);
+    unload_done.Notify();
+  });
+
+  // Release each handle on a brand-new thread (different from the acquirer).
+  std::vector<std::unique_ptr<Thread>> releasers;
+  releasers.reserve(kNumHandles);
+  for (int i = 0; i < kNumHandles; ++i) {
+    releasers.emplace_back(
+        Env::Default()->StartThread({}, "Releaser", [&, i]() {
+          EXPECT_EQ(123, *handles[i]);
+          handles[i] = ServableHandle<int64_t>();
+        }));
+  }
+  releasers.clear();
+
+  unload_done.WaitForNotification();
+}
+
 }  // namespace
 }  // namespace serving
 }  // namespace tensorflow

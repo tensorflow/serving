@@ -804,8 +804,9 @@ int ZLib::UncompressGzipAndAllocate(Bytef **dest, uLongf *destLen,
 
   const int retval = Uncompress(*dest, destLen, source, sourceLen);
   if (retval != Z_OK) {  // just to make life easier for them
-    std::allocator<Bytef>().deallocate(*dest, *destLen);
+    std::allocator<Bytef>().deallocate(*dest, uncompress_length);
     *dest = nullptr;
+    *destLen = 0;
   }
   return retval;
 }

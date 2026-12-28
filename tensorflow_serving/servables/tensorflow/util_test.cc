@@ -325,7 +325,6 @@ TEST(GetMapKeysTest, GetKeys) {
 }
 
 TEST(SetDifferenceTEST, GetDiff) {
-  std::set<std::string> result;
   EXPECT_THAT(SetDifference({"a", "b", "c"}, {"a", "b"}),
               ::testing::UnorderedElementsAre("c"));
   EXPECT_THAT(SetDifference({"a", "b", "c"}, {"a", "b", "d"}),

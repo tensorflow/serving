@@ -16,12 +16,18 @@ limitations under the License.
 #ifndef TENSORFLOW_SERVING_CORE_LOADER_HARNESS_H_
 #define TENSORFLOW_SERVING_CORE_LOADER_HARNESS_H_
 
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 
 #include "absl/status/status.h"
+#include "absl/synchronization/notification.h"
 #include "absl/types/optional.h"
 #include "tensorflow/core/lib/core/status.h"
+#include "tensorflow/core/platform/logging.h"
 #include "tensorflow/core/platform/macros.h"
 #include "tensorflow/core/platform/mutex.h"
 #include "tensorflow/core/platform/thread_annotations.h"
@@ -219,6 +225,79 @@ class LoaderHarness final {
   /// transitions to state kError and invokes 'options_.error_callback'.
   Status DoneQuiescing() TF_LOCKS_EXCLUDED(mu_);
 
+  /// Move-only RAII guard tracking a live ServableHandle acquired for a
+  /// LoaderHarness. Releases the harness's sharded active-handle count on
+  /// destruction.
+  class ActiveHandleGuard final {
+   public:
+    ActiveHandleGuard(const ActiveHandleGuard&) = delete;
+    ActiveHandleGuard& operator=(const ActiveHandleGuard&) = delete;
+
+    ActiveHandleGuard(ActiveHandleGuard&& other) noexcept
+        : harness_(other.harness_), stripe_(other.stripe_) {
+      other.harness_ = nullptr;
+    }
+
+    ActiveHandleGuard& operator=(ActiveHandleGuard&& other) noexcept {
+      if (this != &other) {
+        if (harness_ != nullptr) {
+          harness_->ReleaseHandle(stripe_);
+        }
+        harness_ = other.harness_;
+        stripe_ = other.stripe_;
+        other.harness_ = nullptr;
+      }
+      return *this;
+    }
+
+    ~ActiveHandleGuard() {
+      if (harness_ != nullptr) {
+        harness_->ReleaseHandle(stripe_);
+      }
+    }
+
+    const LoaderHarness* harness() const { return harness_; }
+
+   private:
+    friend class LoaderHarness;
+    ActiveHandleGuard(const LoaderHarness* harness, size_t stripe)
+        : harness_(harness), stripe_(stripe) {}
+
+    const LoaderHarness* harness_;
+    size_t stripe_;
+  };
+
+  /// Records that a live ServableHandle has been acquired for this harness and
+  /// returns an RAII guard that releases the handle count on destruction.
+  ActiveHandleGuard AcquireHandle() const {
+    const size_t stripe = ThreadHandleStripe();
+    handle_stripes_[stripe].count.fetch_add(1, std::memory_order_relaxed);
+    return ActiveHandleGuard(this, stripe);
+  }
+
+  /// Blocks until all ServableHandles acquired for this harness have been
+  /// released.
+  ///
+  /// REQUIRES: Must be called at most once, and only after no further
+  /// AcquireHandle() calls can occur for this harness (e.g. after it has been
+  /// removed from the serving map and all readers of the previous map have
+  /// finished).
+  void WaitForNoActiveHandles() {
+    CHECK(!wait_started_.exchange(true, std::memory_order_acq_rel))  // Crash OK
+        << "WaitForNoActiveHandles() must be called at most once for " << id_;
+    int64_t drained = 1;  // +1 for WaitForNoActiveHandles() itself.
+    for (size_t s = 0; s < kNumHandleStripes; ++s) {
+      if (handle_stripes_[s].count.fetch_sub(1, std::memory_order_acq_rel) ==
+          1) {
+        ++drained;
+      }
+    }
+    if (active_stripes_.fetch_sub(drained, std::memory_order_acq_rel) >
+        drained) {
+      no_active_handles_.WaitForNotification();
+    }
+  }
+
   /// Transitions the state to kError and invokes 'options_.error_callback'.
   void Error(const Status& status) TF_LOCKS_EXCLUDED(mu_);
 
@@ -266,6 +345,47 @@ class LoaderHarness final {
   // running.
   // There is no retry if the last action was successful.
   std::function<bool(absl::Status)> should_retry_ TF_GUARDED_BY(mu_);
+
+  static constexpr size_t kNumHandleStripes = 64;
+  static_assert((kNumHandleStripes & (kNumHandleStripes - 1)) == 0,
+                "kNumHandleStripes must be a power of 2");
+
+  // Assigns each thread a deterministic stripe index without syscalls.
+  static size_t ThreadHandleStripe() {
+    static std::atomic<size_t> next_stripe{0};
+    thread_local const size_t kStripe =
+        next_stripe.fetch_add(1, std::memory_order_relaxed) &
+        (kNumHandleStripes - 1);
+    return kStripe;
+  }
+
+  // Each stripe sits on its own cache line to avoid cross-core contention
+  // during concurrent GetServableHandle() calls. Initialized to 1 (bias for
+  // "not yet quiescing") so ReleaseHandle() never touches active_stripes_ on
+  // the serving hot path.
+  struct alignas(64) HandleStripe {
+    std::atomic<int64_t> count{1};
+  };
+
+  // Records that a live ServableHandle for this harness has been destroyed.
+  void ReleaseHandle(size_t stripe) const {
+    DCHECK_LT(stripe, kNumHandleStripes);
+    if (handle_stripes_[stripe].count.fetch_sub(1, std::memory_order_acq_rel) ==
+        1) {
+      if (active_stripes_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        no_active_handles_.Notify();
+      }
+    }
+  }
+
+  mutable std::array<HandleStripe, kNumHandleStripes> handle_stripes_;
+  // Number of undrained stripes plus 1 for WaitForNoActiveHandles() itself.
+  // Reaches 0 when WaitForNoActiveHandles() has drained all stripes and every
+  // live handle acquired before quiescing has been released.
+  alignas(64) mutable std::atomic<int64_t> active_stripes_{kNumHandleStripes +
+                                                           1};
+  std::atomic<bool> wait_started_{false};
+  mutable absl::Notification no_active_handles_;
 
   TF_DISALLOW_COPY_AND_ASSIGN(LoaderHarness);
 };

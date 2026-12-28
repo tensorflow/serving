@@ -696,6 +696,27 @@ TEST(ZLibTest, GzipUncompressedLength) {
   }
 }
 
+TEST(ZLibTest, UncompressGzipAndAllocateMismatchedIsize) {
+  // "Hello, World!" (13 bytes) with ISIZE trailer set to 1 MiB.
+  std::string mismatched_isize(
+      "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xf3\x48\xcd\xc9\xc9"
+      "\xd7\x51\x08\xcf\x2f\xca\x49\x51\x04\x00\xd0\xc3\x4a\xec\x00"
+      "\x00\x10\x00",
+      33);
+  for (int i = 0; i < 16; ++i) {
+    ZLib zlib;
+    Bytef* dest = nullptr;
+    uLongf dest_len = 2 * 1024 * 1024;
+    int err = zlib.UncompressGzipAndAllocate(
+        &dest, &dest_len,
+        reinterpret_cast<const Bytef*>(mismatched_isize.data()),
+        mismatched_isize.size());
+    EXPECT_EQ(err, Z_DATA_ERROR);
+    EXPECT_EQ(dest, nullptr);
+    EXPECT_EQ(dest_len, 0);
+  }
+}
+
 }  // namespace
 }  // namespace net_http
 }  // namespace serving

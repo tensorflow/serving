@@ -478,6 +478,7 @@ cc_library(
         "//tensorflow_serving/servables/tensorflow:servable",
         "//tensorflow_serving/util:retrier",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/types:optional",
         "@org_tensorflow//tensorflow/core:lib",
     ],
@@ -520,6 +521,7 @@ cc_library(
         ":servable_state",
         ":source",
         "//tensorflow_serving/resources:resource_tracker",
+        "//tensorflow_serving/util:any_ptr",
         "//tensorflow_serving/util:event_bus",
         "//tensorflow_serving/util:executor",
         "//tensorflow_serving/util:fast_read_dynamic_ptr",
@@ -854,6 +856,7 @@ cc_test(
     deps = [
         ":log_collector",
         ":request_logger",
+        ":stream_logger",
         "//tensorflow_serving/apis:logging_cc_proto",
         "//tensorflow_serving/apis:model_cc_proto",
         "//tensorflow_serving/apis:predict_cc_proto",
@@ -931,8 +934,8 @@ cc_library(
     hdrs = ["stream_logger.h"],
     deps = [
         "//tensorflow_serving/apis:logging_cc_proto",
+        "//tensorflow_serving/config:logging_config_cc_proto",
         "@com_google_absl//absl/status",
-        "@com_google_protobuf//:protobuf",
         "@org_tensorflow//tensorflow/core:lib",
     ],
 )

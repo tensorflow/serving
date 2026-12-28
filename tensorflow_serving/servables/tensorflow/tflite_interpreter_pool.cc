@@ -15,11 +15,14 @@ limitations under the License.
 
 #include "tensorflow_serving/servables/tensorflow/tflite_interpreter_pool.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "tensorflow/core/framework/tensor.h"
 #include "tensorflow/core/platform/errors.h"
 #include "tensorflow/lite/external_cpu_backend_context.h"
@@ -60,24 +63,43 @@ TfLiteInterpreterWrapper::TfLiteInterpreterWrapper(
 
 absl::Status TfLiteInterpreterWrapper::SetStringData(
     const std::vector<const Tensor*>& tensors, TfLiteTensor* tflite_tensor,
-    int tensor_index, int batch_size) {
+    int tensor_index) {
   // Format of the buffer for tflite:
   //   [0] number of strings (int32_t)
   //   [4] offset of each string (int32_t)
   //   [sizeof(int32_t) * (num_strings + 1)]] total size of strings
   //   [sizeof(int32_t) * (num_strings + 2)] batch.data()
-  int32_t num_strings = batch_size;
+  //
+  // The count and every offset are stored as int32_t, so the whole buffer has
+  // to fit in int32_t. Sizes are accumulated as size_t and checked against that
+  // limit before any value is narrowed and before the buffer is touched.
+  constexpr size_t kMaxBufferBytes = std::numeric_limits<int32_t>::max();
   offset_.clear();
   size_t total_size = 0;
-  offset_.push_back(static_cast<int32_t>(total_size));
+  offset_.push_back(0);
   for (const auto& tensor : tensors) {
     const auto& flat = tensor->flat<tstring>();
     for (int i = 0; i < flat.size(); ++i) {
-      total_size += flat(i).size();
+      const size_t string_size = flat(i).size();
+      if (string_size > kMaxBufferBytes - total_size) {
+        return absl::InternalError("Invalid size, string input too large");
+      }
+      total_size += string_size;
       offset_.push_back(static_cast<int32_t>(total_size));
     }
   }
-  size_t required_bytes = total_size + sizeof(int32_t) * (num_strings + 2);
+  // offset_ holds a leading zero plus one entry per string. The string count is
+  // taken from it rather than from a tensor dimension because the flat view
+  // above covers every dimension of every input tensor.
+  //
+  // The header stores the string count followed by all of offset_, i.e.
+  // offset_.size() + 1 int32_t values, and must fit next to the string bytes.
+  if (offset_.size() + 1 > (kMaxBufferBytes - total_size) / sizeof(int32_t)) {
+    return absl::InternalError("Invalid size, string input too large");
+  }
+  const int32_t num_strings = static_cast<int32_t>(offset_.size() - 1);
+  const size_t header_bytes = sizeof(int32_t) * (offset_.size() + 1);
+  const size_t required_bytes = total_size + header_bytes;
   if (tensor_buffer_.find(tensor_index) == tensor_buffer_.end()) {
     return absl::InternalError(
         absl::StrCat("Tensor input for index not found: ", tensor_index));
@@ -91,14 +113,10 @@ absl::Status TfLiteInterpreterWrapper::SetStringData(
   }
   tensor_buffer_[tensor_index].reset(tflite_tensor->data.raw);
   memcpy(tensor_buffer_[tensor_index].get(), &num_strings, sizeof(int32_t));
-  int32_t start = sizeof(int32_t) * (num_strings + 2);
+  int32_t start = static_cast<int32_t>(header_bytes);
   for (size_t i = 0; i < offset_.size(); i++) {
-    size_t size_offset_i = start + offset_[i];
-    if (size_offset_i > std::numeric_limits<int32_t>::max()) {
-      return absl::InternalError(
-          absl::StrCat("Invalid size, string input too large:", size_offset_i));
-    }
-    int32_t offset_i = static_cast<int32_t>(size_offset_i);
+    // Cannot overflow: start + offset_[i] <= required_bytes <= kMaxBufferBytes.
+    const int32_t offset_i = start + offset_[i];
     memcpy(tensor_buffer_[tensor_index].get() + sizeof(int32_t) * (i + 1),
            &offset_i, sizeof(int32_t));
   }

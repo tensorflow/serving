@@ -90,13 +90,16 @@ class TfLiteInterpreterWrapper {
 #endif
 
   // Sets the contents of the internal buffer _tensor_buffer_ to the tflite
-  // formatted string buffer equivalent stored in `batch` and sets
-  // raw pointer of `tflite_tensor` to the internal buffer. If the required
+  // formatted string buffer equivalent stored in `tensors` and sets
+  // raw pointer of `tflite_tensor` to the internal buffer. Every element of
+  // every tensor in `tensors` is packed, whatever its rank. If the required
   // size is larger than the current size, will allocate new memory and
-  // free the existing buffer.
+  // free the existing buffer. Returns an error, leaving `tflite_tensor`
+  // untouched, if the packed buffer is too large for the int32_t offsets of
+  // the tflite string format.
   tensorflow::Status SetStringData(const std::vector<const Tensor*>& tensors,
                                    TfLiteTensor* tflite_tensor,
-                                   int tensor_index, int batch_size);
+                                   int tensor_index);
 
  private:
   // External cpu context to enable caching.

@@ -21,3 +21,8 @@ cc_library(
         exclude_directories = 0,
     ),
 )
+
+alias(
+    name = "boost.math",
+    actual = ":boost",
+)
