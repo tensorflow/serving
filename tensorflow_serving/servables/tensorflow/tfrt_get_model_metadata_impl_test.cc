@@ -20,8 +20,8 @@ limitations under the License.
 #include <utility>
 
 #include "google/protobuf/wrappers.pb.h"
-#include "google/protobuf/map.h"
 #include "absl/strings/string_view.h"
+#include "google/protobuf/map.h"
 #include "tensorflow/cc/saved_model/loader.h"
 #include "tensorflow/cc/saved_model/signature_constants.h"
 #include "xla/tsl/lib/core/status_test_util.h"

@@ -22,9 +22,9 @@ limitations under the License.
 #include <utility>
 
 #include "google/protobuf/any.pb.h"
-#include "google/protobuf/map.h"
 #include <gmock/gmock.h>
 #include "absl/status/status.h"
+#include "google/protobuf/map.h"
 #include "tensorflow/core/lib/core/status.h"
 #include "tensorflow/core/platform/logging.h"
 #include "tensorflow_serving/apis/logging.proto.h"

@@ -18,9 +18,9 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include "google/protobuf/util/json_util.h"
 #include "absl/strings/numbers.h"
 #include <curl/curl.h>
+#include "google/protobuf/util/json_util.h"
 #include "tensorflow/core/lib/core/errors.h"
 #include "tensorflow/core/platform/errors.h"
 #include "tensorflow_serving/servables/tensorflow/get_model_metadata_impl.h"

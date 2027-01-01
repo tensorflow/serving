@@ -936,6 +936,7 @@ cc_library(
         "//tensorflow_serving/apis:logging_cc_proto",
         "//tensorflow_serving/config:logging_config_cc_proto",
         "@com_google_absl//absl/status",
+        "@com_google_protobuf//:protobuf",
         "@org_tensorflow//tensorflow/core:lib",
     ],
 )

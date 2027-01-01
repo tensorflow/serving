@@ -20,9 +20,9 @@ limitations under the License.
 #include <utility>
 
 #include "google/protobuf/wrappers.pb.h"
-#include "google/protobuf/map.h"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include "google/protobuf/map.h"
 #include "tensorflow/cc/saved_model/loader.h"
 #include "tensorflow/cc/saved_model/signature_constants.h"
 #include "tensorflow/core/lib/core/status_test_util.h"

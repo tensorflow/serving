@@ -18,9 +18,9 @@ limitations under the License.
 
 #include <string>
 
+#include <gmock/gmock.h>
 #include "google/protobuf/message.h"
 #include "google/protobuf/text_format.h"
-#include <gmock/gmock.h>
 #include "tensorflow/core/platform/env.h"
 #include "tensorflow/core/platform/logging.h"
 #include "tensorflow/core/platform/protobuf.h"

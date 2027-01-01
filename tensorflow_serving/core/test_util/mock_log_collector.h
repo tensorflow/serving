@@ -16,8 +16,8 @@ limitations under the License.
 #ifndef TENSORFLOW_SERVING_CORE_TEST_UTIL_MOCK_LOG_COLLECTOR_H_
 #define TENSORFLOW_SERVING_CORE_TEST_UTIL_MOCK_LOG_COLLECTOR_H_
 
-#include "google/protobuf/message.h"
 #include <gmock/gmock.h>
+#include "google/protobuf/message.h"
 #include "tensorflow/core/lib/core/status.h"
 #include "tensorflow_serving/core/log_collector.h"
 

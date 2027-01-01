@@ -20,8 +20,8 @@ limitations under the License.
 #include <memory>
 #include <string>
 
-#include "google/protobuf/message.h"
 #include "absl/log/check.h"
+#include "google/protobuf/message.h"
 #include "tensorflow/core/lib/core/status.h"
 #include "tensorflow_serving/config/log_collector_config.pb.h"
 

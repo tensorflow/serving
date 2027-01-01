@@ -17,8 +17,8 @@ limitations under the License.
 
 #include <memory>
 
-#include "google/protobuf/message.h"  // IWYU pragma: keep
 #include <gtest/gtest.h>
+#include "google/protobuf/message.h"  // IWYU pragma: keep
 #include "tensorflow/core/lib/core/status_test_util.h"
 #include "tensorflow/core/protobuf/error_codes.pb.h"
 #include "tensorflow_serving/config/log_collector_config.pb.h"
