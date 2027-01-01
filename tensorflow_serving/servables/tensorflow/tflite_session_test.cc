@@ -191,6 +191,29 @@ TEST(TfLiteSession, ResizeWithSameNumElementsTest) {
   }
 }
 
+TEST(TfLiteSession, InputDtypeLargerThanModelTypeIsRejected) {
+  std::string model_bytes;
+  TF_ASSERT_OK(ReadFileToString(tensorflow::Env::Default(),
+                                test_util::TestSrcDirPath(kTestModel),
+                                &model_bytes));
+
+  ::google::protobuf::Map<std::string, SignatureDef> signatures;
+  std::unique_ptr<TfLiteSession> session;
+  tensorflow::SessionOptions options;
+  TF_ASSERT_OK(TfLiteSession::Create(
+      std::move(model_bytes), options, absl::GetFlag(FLAGS_num_pools),
+      absl::GetFlag(FLAGS_num_tflite_interpreters), &session, &signatures));
+
+  // The model input "x" is float32 (4 bytes/element). The request dtype is not
+  // validated against it, so feeding DT_DOUBLE (8 bytes/element) of the same
+  // shape used to memcpy twice the buffer size into the float32 tensor.
+  Tensor input = test::AsTensor<double>({1.0, 2.0, 3.0}, TensorShape({3}));
+  std::vector<Tensor> outputs;
+  const absl::Status status = session->Run({{"x", input}}, {"y"}, {}, &outputs);
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
+}
+
 TEST(TfLiteSession, ModelFromLegacyConverterWithSigdef) {
   // A model converted with TF v1 converter, having a signature def.
   // The signature def references an input tensor named "tflite_input:0", but
